@@ -1,0 +1,9 @@
+/target
+/rust-out
+/build
+/Payload
+*.ipa
+OxideMC.xcodeproj/
+OxideMC/Info.plist
+.DS_Store
+xcuserdata/

@@ -1,0 +1,434 @@
+//! One connection to a server: logging in, the configuration phase, and the
+//! game phase (for now: staying connected and chatting).
+
+use std::io;
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::conn::{Inbound, Writer};
+use crate::proto::ids::{config_cb, config_sb, login_cb, play_cb, play_sb, GAME_VERSION};
+use crate::proto::packets::{self as p, ChatLine};
+use crate::proto::wire::{Reader, WireError};
+use crate::{auth, crypto, emit, Event};
+
+pub enum Profile {
+    Online(auth::Account),
+    Offline { name: String },
+}
+
+impl Profile {
+    fn name(&self) -> &str {
+        match self {
+            Profile::Online(a) => &a.name,
+            Profile::Offline { name } => name,
+        }
+    }
+}
+
+const LOGIN: u8 = 0;
+const CONFIG: u8 = 1;
+const PLAY: u8 = 2;
+
+/// How many signed messages we let pile up before acknowledging them.
+const ACK_EVERY: i32 = 64;
+
+pub struct Shared {
+    phase: AtomicU8,
+    pending_acks: AtomicI32,
+    closing: AtomicBool,
+}
+
+/// What the rest of the app holds on to while a connection is open.
+pub struct Handle {
+    writer: Arc<Mutex<Writer>>,
+    shared: Arc<Shared>,
+    stream: TcpStream,
+}
+
+impl Handle {
+    fn send(&self, packet: &[u8]) {
+        if let Ok(mut w) = self.writer.lock() {
+            let _ = w.send(packet);
+        }
+    }
+
+    /// Sends a chat line, or a command when it starts with `/`.
+    pub fn send_chat(&self, text: &str) {
+        if self.shared.phase.load(Ordering::SeqCst) != PLAY {
+            return;
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let text: String = text.chars().take(256).collect();
+        if let Some(command) = text.strip_prefix('/') {
+            self.send(&p::chat_command(command));
+        } else {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let offset = self.shared.pending_acks.swap(0, Ordering::SeqCst);
+            self.send(&p::chat_message(&text, now_ms, crypto::random_i64(), offset));
+        }
+    }
+
+    pub fn accept_code_of_conduct(&self) {
+        if self.shared.phase.load(Ordering::SeqCst) == CONFIG {
+            self.send(&p::config_accept_code_of_conduct());
+        }
+    }
+
+    pub fn disconnect(&self) {
+        self.shared.closing.store(true, Ordering::SeqCst);
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+#[derive(Debug)]
+enum End {
+    /// The server told us why.
+    Kicked(String),
+    /// Something went wrong on our side or in the network.
+    Error(String),
+}
+
+impl From<io::Error> for End {
+    fn from(e: io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                End::Error("Timed out: the server stopped responding.".into())
+            }
+            _ => End::Error(e.to_string()),
+        }
+    }
+}
+
+impl From<WireError> for End {
+    fn from(e: WireError) -> Self {
+        End::Error(format!("Couldn't read a packet from the server: {e}"))
+    }
+}
+
+fn status(text: impl Into<String>) {
+    emit(Event::Status { text: text.into() });
+}
+
+fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| format!("Couldn't find the server \"{host}\". Check the address."))?
+        .collect();
+    let mut last = String::from("no addresses");
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(format!("Couldn't connect to {host}:{port} ({last})."))
+}
+
+/// Runs a whole connection on the calling thread. `register` is handed the
+/// handle once the socket is open, so chat can be sent while we read.
+pub fn run(host: String, port: u16, profile: Profile, register: impl FnOnce(Handle)) {
+    status(format!("Connecting to {host}…"));
+    let stream = match connect_tcp(&host, port) {
+        Ok(s) => s,
+        Err(e) => {
+            emit(Event::Disconnected { reason: e });
+            return;
+        }
+    };
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(45)));
+
+    let (write_half, read_half, control) = match (stream.try_clone(), stream.try_clone()) {
+        (Ok(a), Ok(b)) => (a, b, stream),
+        _ => {
+            emit(Event::Disconnected {
+                reason: "Couldn't set up the connection.".into(),
+            });
+            return;
+        }
+    };
+    let writer = Arc::new(Mutex::new(Writer::new(write_half)));
+    let shared = Arc::new(Shared {
+        phase: AtomicU8::new(LOGIN),
+        pending_acks: AtomicI32::new(0),
+        closing: AtomicBool::new(false),
+    });
+    register(Handle {
+        writer: writer.clone(),
+        shared: shared.clone(),
+        stream: control,
+    });
+
+    let mut session = Session {
+        inbound: Inbound::new(read_half),
+        writer,
+        shared: shared.clone(),
+        host,
+        port,
+        profile,
+        loaded_sent: false,
+    };
+    let end = session.drive();
+    let reason = if shared.closing.load(Ordering::SeqCst) {
+        "Disconnected.".to_string()
+    } else {
+        match end {
+            End::Kicked(r) => r,
+            End::Error(r) => r,
+        }
+    };
+    emit(Event::Disconnected { reason });
+}
+
+struct Session {
+    inbound: Inbound,
+    writer: Arc<Mutex<Writer>>,
+    shared: Arc<Shared>,
+    host: String,
+    port: u16,
+    profile: Profile,
+    loaded_sent: bool,
+}
+
+impl Session {
+    fn send(&self, packet: &[u8]) -> Result<(), End> {
+        self.writer
+            .lock()
+            .map_err(|_| End::Error("connection lock poisoned".into()))?
+            .send(packet)
+            .map_err(End::from)
+    }
+
+    fn drive(&mut self) -> End {
+        if let Err(e) = self.login() {
+            return e;
+        }
+        if let Err(e) = self.configure() {
+            return e;
+        }
+        match self.play() {
+            Ok(()) => End::Error("Disconnected.".into()),
+            Err(e) => e,
+        }
+    }
+
+    fn login(&mut self) -> Result<(), End> {
+        status("Logging in…");
+        self.send(&p::handshake(&self.host, self.port))?;
+        let uuid = match &self.profile {
+            Profile::Online(a) => a.uuid,
+            Profile::Offline { .. } => 0,
+        };
+        self.send(&p::login_hello(self.profile.name(), uuid))?;
+
+        loop {
+            let packet = self.inbound.read_packet()?;
+            let mut r = Reader::new(&packet);
+            match r.varint()? {
+                login_cb::LOGIN_DISCONNECT => {
+                    let json = r.string(262_144)?;
+                    return Err(End::Kicked(crate::json_text::component_text(&json)));
+                }
+                login_cb::HELLO => self.encrypt(&mut r)?,
+                login_cb::LOGIN_COMPRESSION => {
+                    let threshold = r.varint()?;
+                    self.inbound.set_threshold(threshold);
+                    if let Ok(mut w) = self.writer.lock() {
+                        w.set_threshold(threshold);
+                    }
+                }
+                login_cb::CUSTOM_QUERY => {
+                    let id = r.varint()?;
+                    self.send(&p::login_custom_query_answer(id))?;
+                }
+                login_cb::COOKIE_REQUEST => {
+                    let key = r.string(32767)?;
+                    self.send(&p::login_cookie_response(&key))?;
+                }
+                login_cb::LOGIN_FINISHED => {
+                    let (_uuid, name) = p::read_login_finished(&mut r)?;
+                    self.send(&p::login_acknowledged())?;
+                    self.shared.phase.store(CONFIG, Ordering::SeqCst);
+                    status(format!("Joining as {name}…"));
+                    return Ok(());
+                }
+                other => {
+                    return Err(End::Error(format!("Unexpected login packet 0x{other:02x}.")));
+                }
+            }
+        }
+    }
+
+    fn encrypt(&mut self, r: &mut Reader) -> Result<(), End> {
+        let req = p::read_encryption_request(r)?;
+        let secret = crypto::random_secret();
+        if req.should_authenticate {
+            let Profile::Online(account) = &self.profile else {
+                return Err(End::Error(
+                    "This server is in online mode. Sign in with a Microsoft account to join it.".into(),
+                ));
+            };
+            status("Verifying your account…");
+            let hash = crypto::server_hash(&req.server_id, &secret, &req.public_key);
+            auth::join_server(&account.access_token, account.uuid, &hash).map_err(End::Error)?;
+        }
+        let enc_secret = crypto::rsa_encrypt(&req.public_key, &secret).map_err(End::Error)?;
+        let enc_challenge = crypto::rsa_encrypt(&req.public_key, &req.challenge).map_err(End::Error)?;
+        // The key packet itself is the last unencrypted one.
+        {
+            let mut w = self
+                .writer
+                .lock()
+                .map_err(|_| End::Error("connection lock poisoned".into()))?;
+            w.send(&p::login_key(&enc_secret, &enc_challenge))?;
+            w.enable_encryption(&secret);
+        }
+        self.inbound.enable_encryption(&secret);
+        Ok(())
+    }
+
+    fn configure(&mut self) -> Result<(), End> {
+        self.send(&p::client_information(config_sb::CLIENT_INFORMATION))?;
+        self.send(&p::config_brand())?;
+        loop {
+            let packet = self.inbound.read_packet()?;
+            let mut r = Reader::new(&packet);
+            match r.varint()? {
+                config_cb::KEEP_ALIVE => {
+                    let v = r.i64()?;
+                    self.send(&p::keep_alive(config_sb::KEEP_ALIVE, v))?;
+                }
+                config_cb::PING => {
+                    let v = r.i32()?;
+                    self.send(&p::pong(config_sb::PONG, v))?;
+                }
+                config_cb::SELECT_KNOWN_PACKS => self.send(&p::config_no_known_packs())?,
+                config_cb::RESOURCE_PACK_PUSH => {
+                    let (id, _) = p::read_resource_pack_push(&mut r)?;
+                    self.answer_resource_pack(config_sb::RESOURCE_PACK, id)?;
+                }
+                config_cb::COOKIE_REQUEST => {
+                    let key = r.string(32767)?;
+                    self.send(&p::cookie_response(config_sb::COOKIE_RESPONSE, &key))?;
+                }
+                config_cb::CODE_OF_CONDUCT => {
+                    let text = r.string(1_000_000)?;
+                    emit(Event::CodeOfConduct { text });
+                }
+                config_cb::DISCONNECT => {
+                    return Err(End::Kicked(p::read_component_text(&mut r)?));
+                }
+                config_cb::FINISH_CONFIGURATION => {
+                    self.send(&p::config_finish())?;
+                    self.shared.phase.store(PLAY, Ordering::SeqCst);
+                    return Ok(());
+                }
+                // Registries, tags, features, links, dialogs: not needed yet.
+                _ => {}
+            }
+        }
+    }
+
+    /// We can't show resource packs yet, so we report the pack as loaded;
+    /// servers that require one would otherwise kick us.
+    fn answer_resource_pack(&self, id: i32, pack: u128) -> Result<(), End> {
+        self.send(&p::resource_pack_status(id, pack, 3))?;
+        self.send(&p::resource_pack_status(id, pack, 4))?;
+        self.send(&p::resource_pack_status(id, pack, 0))
+    }
+
+    fn chat(&self, line: ChatLine) -> Result<(), End> {
+        if line.signed {
+            let pending = self.shared.pending_acks.fetch_add(1, Ordering::SeqCst) + 1;
+            if pending >= ACK_EVERY {
+                let n = self.shared.pending_acks.swap(0, Ordering::SeqCst);
+                if n > 0 {
+                    self.send(&p::chat_ack(n))?;
+                }
+            }
+        }
+        if !line.text.trim().is_empty() {
+            emit(Event::Chat {
+                text: line.text,
+                kind: line.kind.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn play(&mut self) -> Result<(), End> {
+        loop {
+            let packet = self.inbound.read_packet()?;
+            let mut r = Reader::new(&packet);
+            match r.varint()? {
+                play_cb::KEEP_ALIVE => {
+                    let v = r.i64()?;
+                    self.send(&p::keep_alive(play_sb::KEEP_ALIVE, v))?;
+                }
+                play_cb::PING => {
+                    let v = r.i32()?;
+                    self.send(&p::pong(play_sb::PONG, v))?;
+                }
+                play_cb::LOGIN => {
+                    emit(Event::Joined {
+                        server: self.host.clone(),
+                        version: GAME_VERSION.to_string(),
+                    });
+                }
+                play_cb::PLAYER_POSITION => {
+                    let teleport_id = r.varint()?;
+                    self.send(&p::accept_teleportation(teleport_id))?;
+                    if !self.loaded_sent {
+                        self.loaded_sent = true;
+                        self.send(&p::player_loaded())?;
+                    }
+                }
+                play_cb::CHUNK_BATCH_FINISHED => {
+                    // We don't draw the world yet, so ask for chunks slowly.
+                    self.send(&p::chunk_batch_received(1.0))?;
+                }
+                play_cb::SYSTEM_CHAT => {
+                    let line = p::read_system_chat(&mut r)?;
+                    self.chat(line)?;
+                }
+                play_cb::PLAYER_CHAT => match p::read_player_chat(&mut r) {
+                    Ok(line) => self.chat(line)?,
+                    Err(e) => emit(Event::Chat {
+                        text: format!("(couldn't read a chat message: {e})"),
+                        kind: "system".into(),
+                    }),
+                },
+                play_cb::DISGUISED_CHAT => {
+                    let line = p::read_disguised_chat(&mut r)?;
+                    self.chat(line)?;
+                }
+                play_cb::RESOURCE_PACK_PUSH => {
+                    let (id, _) = p::read_resource_pack_push(&mut r)?;
+                    self.answer_resource_pack(play_sb::RESOURCE_PACK, id)?;
+                }
+                play_cb::COOKIE_REQUEST => {
+                    let key = r.string(32767)?;
+                    self.send(&p::cookie_response(play_sb::COOKIE_RESPONSE, &key))?;
+                }
+                play_cb::START_CONFIGURATION => {
+                    self.send(&p::configuration_acknowledged())?;
+                    self.shared.phase.store(CONFIG, Ordering::SeqCst);
+                    status("The server is switching worlds…");
+                    self.configure()?;
+                }
+                play_cb::DISCONNECT => {
+                    return Err(End::Kicked(p::read_component_text(&mut r)?));
+                }
+                _ => {}
+            }
+        }
+    }
+}

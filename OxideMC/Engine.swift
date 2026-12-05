@@ -1,0 +1,175 @@
+import Foundation
+import SwiftUI
+
+struct ChatLine: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    let kind: String
+}
+
+struct AuthCode: Identifiable, Equatable {
+    var id: String { code }
+    let code: String
+    let url: String
+}
+
+/// The bridge to the Rust engine. Commands go in as JSON through
+/// `oxide_send`; events come back through `oxide_poll`, which we drain on
+/// the main thread 20 times a second.
+final class Engine: ObservableObject {
+    static let shared = Engine()
+
+    @Published var playerName: String?
+    @Published var signingIn = false
+    @Published var authCode: AuthCode?
+    @Published var authError: String?
+
+    @Published var lines: [ChatLine] = []
+    @Published var status = ""
+    @Published var connecting = false
+    @Published var inGame = false
+    @Published var codeOfConduct: String?
+    @Published var disconnectReason: String?
+
+    let gameVersion: String
+    private var timer: Timer?
+    private let maxLines = 500
+
+    private init() {
+        if let p = oxide_version() {
+            gameVersion = String(cString: p)
+            oxide_free(p)
+        } else {
+            gameVersion = "?"
+        }
+        playerName = UserDefaults.standard.string(forKey: "playerName")
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            self?.drain()
+        }
+    }
+
+    var canSignIn: Bool { !Config.microsoftClientID.isEmpty }
+
+    // MARK: Commands
+
+    private func send(_ command: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: command),
+              let json = String(data: data, encoding: .utf8) else { return }
+        json.withCString { oxide_send($0) }
+    }
+
+    func signIn() {
+        guard canSignIn else {
+            authError = "Microsoft sign-in isn't set up in this build yet. Use an offline name for now."
+            return
+        }
+        signingIn = true
+        authError = nil
+        send(["cmd": "sign_in", "client_id": Config.microsoftClientID])
+    }
+
+    /// At launch: refresh the saved sign-in without asking the user.
+    func signInSilently() {
+        guard canSignIn, let token = Keychain.get("refreshToken") else { return }
+        signingIn = true
+        send(["cmd": "sign_in", "client_id": Config.microsoftClientID, "refresh_token": token])
+    }
+
+    func signOut() {
+        send(["cmd": "sign_out"])
+        Keychain.set(nil, for: "refreshToken")
+        UserDefaults.standard.removeObject(forKey: "playerName")
+        playerName = nil
+    }
+
+    func connect(to server: Server, offlineName: String?) {
+        let (host, port) = server.hostAndPort
+        lines = []
+        status = "Connecting…"
+        disconnectReason = nil
+        codeOfConduct = nil
+        inGame = false
+        connecting = true
+        var cmd: [String: Any] = ["cmd": "connect", "host": host, "port": Int(port)]
+        if let name = offlineName { cmd["offline_name"] = name }
+        send(cmd)
+    }
+
+    func sendChat(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        send(["cmd": "chat", "text": trimmed])
+    }
+
+    func acceptCodeOfConduct() {
+        codeOfConduct = nil
+        send(["cmd": "accept_code_of_conduct"])
+    }
+
+    func disconnect() {
+        send(["cmd": "disconnect"])
+        connecting = false
+        inGame = false
+    }
+
+    // MARK: Events
+
+    private func drain() {
+        while let p = oxide_poll() {
+            let json = String(cString: p)
+            oxide_free(p)
+            handle(json)
+        }
+    }
+
+    private func append(_ text: String, _ kind: String) {
+        lines.append(ChatLine(text: text, kind: kind))
+        if lines.count > maxLines {
+            lines.removeFirst(lines.count - maxLines)
+        }
+    }
+
+    private func handle(_ json: String) {
+        guard let data = json.data(using: .utf8),
+              let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = event["type"] as? String else { return }
+        let text = { (key: String) in event[key] as? String ?? "" }
+
+        switch type {
+        case "auth_code":
+            authCode = AuthCode(code: text("user_code"), url: text("verification_uri"))
+        case "auth_ok":
+            signingIn = false
+            authCode = nil
+            authError = nil
+            playerName = text("name")
+            UserDefaults.standard.set(playerName, forKey: "playerName")
+            let refresh = text("refresh_token")
+            if !refresh.isEmpty { Keychain.set(refresh, for: "refreshToken") }
+        case "auth_error":
+            signingIn = false
+            authCode = nil
+            authError = text("message")
+        case "status":
+            status = text("text")
+        case "joined":
+            connecting = false
+            inGame = true
+            append("Connected to \(text("server")) · Minecraft \(text("version"))", "info")
+        case "chat":
+            append(text("text"), text("kind"))
+        case "code_of_conduct":
+            codeOfConduct = text("text")
+        case "disconnected":
+            let reason = text("reason")
+            if connecting || inGame {
+                disconnectReason = reason
+            }
+            connecting = false
+            inGame = false
+            append("Disconnected: \(reason)", "info")
+        default:
+            break
+        }
+    }
+}
