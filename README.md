@@ -51,3 +51,7 @@ Everything you'd change lives in `OxideMC/Config.swift`:
   test ads.
 
 Never tap your own ads: AdMob bans accounts for invalid clicks.
+
+## License
+
+Copyright © 2026 Frost Studios. All rights reserved. See [LICENSE](LICENSE).
