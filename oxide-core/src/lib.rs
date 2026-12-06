@@ -1,14 +1,17 @@
-//! OxideMC's engine. The iOS app talks to it through four C functions:
+//! OxideMC's engine. The iOS app talks to it through C functions:
 //! `oxide_send` takes a JSON command, `oxide_poll` returns the next JSON
 //! event (or NULL), `oxide_free` frees an event string, and
-//! `oxide_version` returns the game version the engine speaks.
+//! `oxide_version` returns the game version the engine speaks. While in a
+//! world, `oxide_next_mesh` / `oxide_free_mesh` hand over section meshes,
+//! `oxide_camera` gives the camera, and `oxide_input` / `oxide_look` /
+//! `oxide_select_slot` take touch controls.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use serde::{Deserialize, Serialize};
@@ -16,9 +19,11 @@ use serde::{Deserialize, Serialize};
 mod auth;
 mod conn;
 mod crypto;
+mod game;
 mod json_text;
 pub mod proto;
 mod session;
+pub mod world;
 
 /// Something for the app to show.
 #[derive(Serialize, Debug)]
@@ -32,6 +37,8 @@ pub enum Event {
     Chat { text: String, kind: String },
     CodeOfConduct { text: String },
     Disconnected { reason: String },
+    Health { health: f32, food: i32 },
+    HeldSlot { slot: i32 },
 }
 
 /// Something the app asks for.
@@ -63,6 +70,33 @@ static EVENTS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static ACCOUNT: Mutex<Option<auth::Account>> = Mutex::new(None);
 static CONNECTION: Mutex<Option<(u64, session::Handle)>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static GAME: Mutex<Option<Arc<game::Game>>> = Mutex::new(None);
+
+pub(crate) fn begin_game(g: Arc<game::Game>) {
+    if let Ok(mut slot) = GAME.lock() {
+        *slot = Some(g);
+    }
+}
+
+/// Clears the running game if it is still `g` (a newer one may have started).
+pub(crate) fn end_game(g: &Arc<game::Game>) {
+    if let Ok(mut slot) = GAME.lock() {
+        if slot.as_ref().map_or(false, |cur| Arc::ptr_eq(cur, g)) {
+            *slot = None;
+            if let Ok(mut m) = g.meshes.lock() {
+                m.clear();
+            }
+            PENDING_CLEAR.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Set when the app should forget all meshes on its next `oxide_next_mesh`.
+static PENDING_CLEAR: AtomicBool = AtomicBool::new(false);
+
+fn current_game() -> Option<Arc<game::Game>> {
+    GAME.lock().ok().and_then(|g| g.clone())
+}
 
 pub(crate) fn emit(event: Event) {
     if let Ok(json) = serde_json::to_string(&event) {
@@ -203,6 +237,147 @@ pub extern "C" fn oxide_poll() -> *mut c_char {
 pub unsafe extern "C" fn oxide_free(s: *mut c_char) {
     if !s.is_null() {
         drop(CString::from_raw(s));
+    }
+}
+
+/// One section's mesh, handed to the app. `clear_all` set means "forget every
+/// mesh" and nothing else is filled in. A mesh with no indices means "remove
+/// this section". Free every mesh with `oxide_free_mesh(handle)`.
+#[repr(C)]
+pub struct OxideMesh {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub clear_all: i32,
+    pub vertex_count: u32,
+    pub index_count: u32,
+    pub opaque_index_count: u32,
+    pub vertices: *const u8,
+    pub indices: *const u32,
+    pub handle: u64,
+}
+
+/// Takes the next mesh. Returns 1 and fills `out`, or 0 when there is none.
+///
+/// # Safety
+/// `out` must point to a writable `OxideMesh`.
+#[no_mangle]
+pub unsafe extern "C" fn oxide_next_mesh(out: *mut OxideMesh) -> i32 {
+    if out.is_null() {
+        return 0;
+    }
+    let empty = OxideMesh {
+        x: 0,
+        y: 0,
+        z: 0,
+        clear_all: 0,
+        vertex_count: 0,
+        index_count: 0,
+        opaque_index_count: 0,
+        vertices: std::ptr::null(),
+        indices: std::ptr::null(),
+        handle: 0,
+    };
+    if PENDING_CLEAR.swap(false, Ordering::SeqCst) {
+        *out = OxideMesh { clear_all: 1, ..empty };
+        return 1;
+    }
+    let Some(g) = current_game() else { return 0 };
+    let next = g.meshes.lock().ok().and_then(|mut m| m.pop_front());
+    match next {
+        None => 0,
+        Some(game::MeshOut::ClearAll) => {
+            *out = OxideMesh { clear_all: 1, ..empty };
+            1
+        }
+        Some(game::MeshOut::Section { x, y, z, data }) => {
+            let boxed = Box::new(data);
+            let m = OxideMesh {
+                x,
+                y,
+                z,
+                clear_all: 0,
+                vertex_count: boxed.vertices.len() as u32,
+                index_count: boxed.indices.len() as u32,
+                opaque_index_count: boxed.opaque_index_count,
+                vertices: boxed.vertices.as_ptr() as *const u8,
+                indices: boxed.indices.as_ptr(),
+                handle: 0,
+            };
+            let handle = Box::into_raw(boxed) as u64;
+            *out = OxideMesh { handle, ..m };
+            1
+        }
+    }
+}
+
+/// Frees a mesh from `oxide_next_mesh`.
+///
+/// # Safety
+/// `handle` must come from `oxide_next_mesh` and be freed once (0 is ignored).
+#[no_mangle]
+pub unsafe extern "C" fn oxide_free_mesh(handle: u64) {
+    if handle != 0 {
+        drop(Box::from_raw(handle as *mut world::mesh::MeshData));
+    }
+}
+
+/// The camera for this frame: a column-major view-projection matrix (16
+/// floats, drawn relative to the eye) and the eye position (3 doubles).
+/// Returns 1 when in a world and placed, else 0.
+///
+/// # Safety
+/// `matrix` must hold 16 floats and `eye` 3 doubles.
+#[no_mangle]
+pub unsafe extern "C" fn oxide_camera(aspect: f32, matrix: *mut f32, eye: *mut f64) -> i32 {
+    if matrix.is_null() || eye.is_null() {
+        return 0;
+    }
+    let Some(g) = current_game() else { return 0 };
+    let partial = g.partial_tick();
+    let Ok(p) = g.player.lock() else { return 0 };
+    if !p.placed {
+        return 0;
+    }
+    let m = world::player::view_projection(p.yaw, p.pitch, 70.0, aspect.max(0.1), 0.05, 512.0);
+    std::ptr::copy_nonoverlapping(m.as_ptr(), matrix, 16);
+    let e = p.eye_position(partial);
+    std::ptr::copy_nonoverlapping(e.as_ptr(), eye, 3);
+    1
+}
+
+/// Movement from the touch controls. `forward` and `strafe` are -1..1
+/// (forward and right positive); the flags are 0 or 1.
+#[no_mangle]
+pub extern "C" fn oxide_input(forward: f32, strafe: f32, jump: i32, sneak: i32, sprint: i32) {
+    if let Some(g) = current_game() {
+        if let Ok(mut i) = g.input.lock() {
+            *i = world::player::Input {
+                forward: forward.clamp(-1.0, 1.0),
+                strafe: strafe.clamp(-1.0, 1.0),
+                jump: jump != 0,
+                sneak: sneak != 0,
+                sprint: sprint != 0,
+            };
+        }
+    }
+}
+
+/// Turns the camera by degrees (positive pitch looks down).
+#[no_mangle]
+pub extern "C" fn oxide_look(dyaw: f32, dpitch: f32) {
+    if let Some(g) = current_game() {
+        if let Ok(mut p) = g.player.lock() {
+            p.look(dyaw, dpitch);
+        }
+    }
+}
+
+/// Selects a hotbar slot (0..8).
+#[no_mangle]
+pub extern "C" fn oxide_select_slot(slot: i32) {
+    if let Some(g) = current_game() {
+        g.send(&proto::packets::set_carried_item(slot.clamp(0, 8) as i16));
     }
 }
 

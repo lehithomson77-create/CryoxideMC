@@ -166,7 +166,130 @@ pub fn chat_command(command: &str) -> Vec<u8> {
     b
 }
 
+/// `move_player_pos_rot`: feet position, rotation, and flags (bit 0 on the
+/// ground, bit 1 pushing against a wall).
+pub fn move_player_pos_rot(x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool, wall: bool) -> Vec<u8> {
+    let mut b = packet(play_sb::MOVE_PLAYER_POS_ROT);
+    for v in [x, y, z] {
+        b.extend(v.to_be_bytes());
+    }
+    b.extend(yaw.to_bits().to_be_bytes());
+    b.extend(pitch.to_bits().to_be_bytes());
+    b.push(u8::from(on_ground) | u8::from(wall) << 1);
+    b
+}
+
+/// `player_input`: forward, backward, left, right, jump, sneak, sprint bits.
+pub fn player_input(forward: bool, backward: bool, left: bool, right: bool, jump: bool, sneak: bool, sprint: bool) -> Vec<u8> {
+    let mut b = packet(play_sb::PLAYER_INPUT);
+    let bits = [forward, backward, left, right, jump, sneak, sprint];
+    b.push(bits.iter().enumerate().fold(0u8, |f, (i, &on)| f | u8::from(on) << i));
+    b
+}
+
+pub fn client_tick_end() -> Vec<u8> {
+    packet(play_sb::CLIENT_TICK_END)
+}
+
+pub fn set_carried_item(slot: i16) -> Vec<u8> {
+    let mut b = packet(play_sb::SET_CARRIED_ITEM);
+    b.extend(slot.to_be_bytes());
+    b
+}
+
 // ---------------------------------------------------------------- clientbound
+
+/// `player_position`: where the server puts us.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Teleport {
+    pub id: i32,
+    pub pos: [f64; 3],
+    pub delta: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Bits: x, y, z, yaw, pitch, dx, dy, dz, rotate delta (relative if set).
+    pub relative: i32,
+}
+
+pub fn read_teleport(r: &mut Reader) -> WireResult<Teleport> {
+    let id = r.varint()?;
+    let pos = [r.f64()?, r.f64()?, r.f64()?];
+    let delta = [r.f64()?, r.f64()?, r.f64()?];
+    let yaw = r.f32()?;
+    let pitch = r.f32()?;
+    let relative = r.i32()?;
+    Ok(Teleport { id, pos, delta, yaw, pitch, relative })
+}
+
+/// The dimension part of `login` and `respawn`: its `dimension_type`
+/// registry index and its name.
+fn read_spawn_dimension(r: &mut Reader) -> WireResult<(i32, String)> {
+    let kind = r.varint()?;
+    let name = r.string(32767)?;
+    Ok((kind, name))
+}
+
+/// The dimension from a play `login` packet.
+pub fn read_login_dimension(r: &mut Reader) -> WireResult<(i32, String)> {
+    let _player_id = r.i32()?;
+    let _hardcore = r.bool()?;
+    let levels = r.varint()?;
+    if !(0..=1024).contains(&levels) {
+        return Err(WireError("bad level list".into()));
+    }
+    for _ in 0..levels {
+        r.string(32767)?;
+    }
+    let _max_players = r.varint()?;
+    let _chunk_radius = r.varint()?;
+    let _simulation_distance = r.varint()?;
+    let _reduced_debug = r.bool()?;
+    let _death_screen = r.bool()?;
+    let _limited_crafting = r.bool()?;
+    read_spawn_dimension(r)
+}
+
+/// The dimension from a `respawn` packet.
+pub fn read_respawn_dimension(r: &mut Reader) -> WireResult<(i32, String)> {
+    read_spawn_dimension(r)
+}
+
+/// `registry_data`: the registry's name and, for each entry in order, its
+/// name and data.
+pub fn read_registry(r: &mut Reader) -> WireResult<(String, Vec<(String, Option<super::nbt::Tag>)>)> {
+    let registry = r.string(32767)?;
+    let n = r.varint()?;
+    if !(0..=100_000).contains(&n) {
+        return Err(WireError("bad registry size".into()));
+    }
+    let mut entries = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let name = r.string(32767)?;
+        let data = if r.bool()? { Some(read_network(r)?) } else { None };
+        entries.push((name, data));
+    }
+    Ok((registry, entries))
+}
+
+/// A `dimension_type` entry's bottom and height.
+pub fn dimension_bounds(data: Option<&super::nbt::Tag>, name: &str) -> (i32, i32) {
+    let get = |k: &str| match data.and_then(|d| d.get(k)) {
+        Some(super::nbt::Tag::Int(v)) => Some(*v),
+        _ => None,
+    };
+    match (get("min_y"), get("height")) {
+        (Some(min_y), Some(height)) if height > 0 => (min_y, height),
+        _ if name.contains("overworld") => (-64, 384),
+        _ => (0, 256),
+    }
+}
+
+/// `set_health`: health and food.
+pub fn read_health(r: &mut Reader) -> WireResult<(f32, i32)> {
+    let health = r.f32()?;
+    let food = r.varint()?;
+    Ok((health, food))
+}
 
 /// The encryption request.
 pub struct EncryptionRequest {
@@ -407,6 +530,40 @@ mod tests {
         assert_eq!(r.remaining(), 0);
         assert_eq!(line.text, "<Steve> hi");
         assert!(line.signed);
+    }
+
+    #[test]
+    fn movement_packets() {
+        let p = move_player_pos_rot(1.5, 64.0, -2.5, 90.0, 10.0, true, false);
+        let mut r = Reader::new(&p);
+        assert_eq!(r.varint().unwrap(), 0x1f);
+        assert_eq!(r.f64().unwrap(), 1.5);
+        assert_eq!(r.f64().unwrap(), 64.0);
+        assert_eq!(r.f64().unwrap(), -2.5);
+        assert_eq!(r.f32().unwrap(), 90.0);
+        assert_eq!(r.f32().unwrap(), 10.0);
+        assert_eq!(r.u8().unwrap(), 1);
+        assert_eq!(r.remaining(), 0);
+        let p = player_input(true, false, false, true, true, false, true);
+        assert_eq!(p, vec![0x2b, 0b101_1001]);
+    }
+
+    #[test]
+    fn login_dimension() {
+        let mut b = Vec::new();
+        b.extend(7i32.to_be_bytes());
+        b.push(0);
+        write_varint(&mut b, 1);
+        write_string(&mut b, "minecraft:overworld");
+        for v in [20, 8, 8] {
+            write_varint(&mut b, v);
+        }
+        b.extend([0, 1, 0]);
+        write_varint(&mut b, 2);
+        write_string(&mut b, "minecraft:the_nether");
+        assert_eq!(read_login_dimension(&mut Reader::new(&b)).unwrap(), (2, "minecraft:the_nether".to_string()));
+        assert_eq!(dimension_bounds(None, "minecraft:the_nether"), (0, 256));
+        assert_eq!(dimension_bounds(None, "minecraft:overworld"), (-64, 384));
     }
 
     #[test]

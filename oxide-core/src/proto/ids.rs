@@ -43,6 +43,7 @@ pub mod config_cb {
     pub const RESOURCE_PACK_PUSH: i32 = 0x09;
     pub const SELECT_KNOWN_PACKS: i32 = 0x0f;
     pub const CODE_OF_CONDUCT: i32 = 0x14;
+    pub const REGISTRY_DATA: i32 = 0x07;
 }
 
 pub mod play_sb {
@@ -58,6 +59,10 @@ pub mod play_sb {
     pub const PLAYER_LOADED: i32 = 0x2c;
     pub const PONG: i32 = 0x2d;
     pub const RESOURCE_PACK: i32 = 0x32;
+    pub const MOVE_PLAYER_POS_ROT: i32 = 0x1f;
+    pub const PLAYER_INPUT: i32 = 0x2b;
+    pub const CLIENT_TICK_END: i32 = 0x0d;
+    pub const SET_CARRIED_ITEM: i32 = 0x36;
 }
 
 pub mod play_cb {
@@ -73,4 +78,11 @@ pub mod play_cb {
     pub const RESOURCE_PACK_PUSH: i32 = 0x52;
     pub const START_CONFIGURATION: i32 = 0x78;
     pub const SYSTEM_CHAT: i32 = 0x7c;
+    pub const LEVEL_CHUNK_WITH_LIGHT: i32 = 0x2e;
+    pub const FORGET_LEVEL_CHUNK: i32 = 0x26;
+    pub const BLOCK_UPDATE: i32 = 0x08;
+    pub const SECTION_BLOCKS_UPDATE: i32 = 0x56;
+    pub const RESPAWN: i32 = 0x54;
+    pub const SET_HEALTH: i32 = 0x6a;
+    pub const SET_HELD_SLOT: i32 = 0x6b;
 }

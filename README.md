@@ -9,7 +9,22 @@ App Store app.
 **Not an official Minecraft product. Not approved by or associated with
 Mojang or Microsoft.**
 
-## Status: step 1 — connect and chat
+## Status: step 2 — the world
+
+- The world drawn in 3D with Metal: chunks, block colours, water and glass,
+  fog at the edge of view
+- Walking, jumping, sneaking, sprinting (double-tap forward), collisions and
+  stepping onto slabs, with Minecraft's movement physics
+- Bedrock-style touch controls: D-pad with sneak in the middle, jump,
+  drag to look, crosshair, hotbar with the inventory button beside it,
+  health and hunger, chat, pause menu
+- No ads in game; the launcher has a full-width ad bar
+
+Not yet: textures (blocks use flat colours for now), plants and other
+non-cube blocks, breaking and placing, the inventory and virtual cursor,
+mobs and players, lighting, swimming.
+
+## Step 1 — connect and chat
 
 - Sign in with a Microsoft account (device code at microsoft.com/link), or
   use an offline name for offline-mode servers

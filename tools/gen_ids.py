@@ -15,13 +15,15 @@ WANT = {
     ("configuration", "serverbound"): ["client_information", "cookie_response", "custom_payload", "finish_configuration",
                                        "keep_alive", "pong", "resource_pack", "select_known_packs", "accept_code_of_conduct"],
     ("configuration", "clientbound"): ["cookie_request", "disconnect", "finish_configuration", "keep_alive", "ping",
-                                       "resource_pack_push", "select_known_packs", "code_of_conduct"],
+                                       "resource_pack_push", "select_known_packs", "code_of_conduct", "registry_data"],
     ("game", "serverbound"): ["accept_teleportation", "chat_ack", "chat_command", "chat", "chunk_batch_received",
                               "client_information", "configuration_acknowledged", "cookie_response", "keep_alive",
-                              "player_loaded", "pong", "resource_pack"],
+                              "player_loaded", "pong", "resource_pack", "move_player_pos_rot", "player_input",
+                              "client_tick_end", "set_carried_item"],
     ("game", "clientbound"): ["chunk_batch_finished", "cookie_request", "disconnect", "disguised_chat", "keep_alive",
                               "login", "ping", "player_chat", "player_position", "resource_pack_push",
-                              "start_configuration", "system_chat"],
+                              "start_configuration", "system_chat", "level_chunk_with_light", "forget_level_chunk",
+                              "block_update", "section_blocks_update", "respawn", "set_health", "set_held_slot"],
 }
 MODS = {"login": "login", "configuration": "config", "game": "play"}
 

@@ -5,6 +5,7 @@ struct ChatLine: Identifiable, Equatable {
     let id = UUID()
     let text: String
     let kind: String
+    let time = Date()
 }
 
 struct AuthCode: Identifiable, Equatable {
@@ -30,6 +31,11 @@ final class Engine: ObservableObject {
     @Published var inGame = false
     @Published var codeOfConduct: String?
     @Published var disconnectReason: String?
+    /// True once the world has loaded around the player.
+    @Published var worldReady = false
+    @Published var health: Float = 20
+    @Published var food = 20
+    @Published var heldSlot = 0
 
     let gameVersion: String
     private var timer: Timer?
@@ -99,6 +105,10 @@ final class Engine: ObservableObject {
         disconnectReason = nil
         codeOfConduct = nil
         inGame = false
+        worldReady = false
+        health = 20
+        food = 20
+        heldSlot = 0
         connecting = true
         var cmd: [String: Any] = ["cmd": "connect", "host": host, "port": Int(port)]
         if let name = offlineName { cmd["offline_name"] = name }
@@ -120,6 +130,12 @@ final class Engine: ObservableObject {
         send(["cmd": "disconnect"])
         connecting = false
         inGame = false
+        worldReady = false
+    }
+
+    func selectSlot(_ slot: Int) {
+        heldSlot = slot
+        oxide_select_slot(Int32(slot))
     }
 
     // MARK: Events
@@ -170,6 +186,11 @@ final class Engine: ObservableObject {
             append(text("text"), text("kind"))
         case "code_of_conduct":
             codeOfConduct = text("text")
+        case "health":
+            health = (event["health"] as? NSNumber)?.floatValue ?? health
+            food = (event["food"] as? NSNumber)?.intValue ?? food
+        case "held_slot":
+            heldSlot = (event["slot"] as? NSNumber)?.intValue ?? heldSlot
         case "disconnected":
             let reason = text("reason")
             if connecting || inGame {
@@ -177,6 +198,7 @@ final class Engine: ObservableObject {
             }
             connecting = false
             inGame = false
+            worldReady = false
             append("Disconnected: \(reason)", "info")
         default:
             break

@@ -40,7 +40,7 @@ struct HomeView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { CornerBanner() }
+        .safeAreaInset(edge: .bottom, spacing: 0) { BottomAdBar() }
         .sheet(isPresented: $showingAdd) {
             ServerEditor(server: nil) { store.servers.append($0) }
         }
@@ -54,9 +54,9 @@ struct HomeView: View {
         .sheet(item: $engine.authCode) { code in
             SignInSheet(code: code)
         }
-        .navigationDestination(isPresented: $inChat) {
+        .fullScreenCover(isPresented: $inChat) {
             if let server = activeServer {
-                ChatView(server: server)
+                GameView(server: server)
             }
         }
         .alert("Can't join", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {

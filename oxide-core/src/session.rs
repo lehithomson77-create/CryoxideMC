@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::conn::{Inbound, Writer};
+use crate::game::Game;
 use crate::proto::ids::{config_cb, config_sb, login_cb, play_cb, play_sb, GAME_VERSION};
 use crate::proto::packets::{self as p, ChatLine};
 use crate::proto::wire::{Reader, WireError};
@@ -175,8 +176,15 @@ pub fn run(host: String, port: u16, profile: Profile, register: impl FnOnce(Hand
         port,
         profile,
         loaded_sent: false,
+        dims: Vec::new(),
+        current_dim: String::new(),
+        game: None,
     };
     let end = session.drive();
+    if let Some(game) = session.game.take() {
+        game.stop();
+        crate::end_game(&game);
+    }
     let reason = if shared.closing.load(Ordering::SeqCst) {
         "Disconnected.".to_string()
     } else {
@@ -196,6 +204,10 @@ struct Session {
     port: u16,
     profile: Profile,
     loaded_sent: bool,
+    /// The `dimension_type` registry: bottom, height and name, in order.
+    dims: Vec<(i32, i32, String)>,
+    current_dim: String,
+    game: Option<std::sync::Arc<Game>>,
 }
 
 impl Session {
@@ -319,6 +331,18 @@ impl Session {
                     let key = r.string(32767)?;
                     self.send(&p::cookie_response(config_sb::COOKIE_RESPONSE, &key))?;
                 }
+                config_cb::REGISTRY_DATA => {
+                    let (registry, entries) = p::read_registry(&mut r)?;
+                    if registry == "minecraft:dimension_type" {
+                        self.dims = entries
+                            .iter()
+                            .map(|(name, data)| {
+                                let (min_y, height) = p::dimension_bounds(data.as_ref(), name);
+                                (min_y, height, name.clone())
+                            })
+                            .collect();
+                    }
+                }
                 config_cb::CODE_OF_CONDUCT => {
                     let text = r.string(1_000_000)?;
                     emit(Event::CodeOfConduct { text });
@@ -364,6 +388,13 @@ impl Session {
         Ok(())
     }
 
+    fn dimension(&self, index: i32, name: &str) -> (i32, i32) {
+        match self.dims.get(index as usize) {
+            Some(&(min_y, height, _)) => (min_y, height),
+            None => p::dimension_bounds(None, name),
+        }
+    }
+
     fn play(&mut self) -> Result<(), End> {
         loop {
             let packet = self.inbound.read_packet()?;
@@ -378,18 +409,89 @@ impl Session {
                     self.send(&p::pong(play_sb::PONG, v))?;
                 }
                 play_cb::LOGIN => {
+                    let (index, name) = p::read_login_dimension(&mut r)?;
+                    let (min_y, height) = self.dimension(index, &name);
+                    self.current_dim = name.clone();
+                    match &self.game {
+                        Some(game) => game.reset(min_y, height),
+                        None => {
+                            let game = Game::new(self.writer.clone(), min_y, height);
+                            game.start();
+                            crate::begin_game(game.clone());
+                            self.game = Some(game);
+                        }
+                    }
                     emit(Event::Joined {
                         server: self.host.clone(),
                         version: GAME_VERSION.to_string(),
                     });
                 }
+                play_cb::RESPAWN => {
+                    let (index, name) = p::read_respawn_dimension(&mut r)?;
+                    let (min_y, height) = self.dimension(index, &name);
+                    // Same dimension (respawning after death): keep the world.
+                    if name != self.current_dim {
+                        if let Some(game) = &self.game {
+                            game.reset(min_y, height);
+                        }
+                        self.current_dim = name;
+                    }
+                }
                 play_cb::PLAYER_POSITION => {
-                    let teleport_id = r.varint()?;
-                    self.send(&p::accept_teleportation(teleport_id))?;
+                    let t = p::read_teleport(&mut r)?;
+                    match &self.game {
+                        Some(game) => game.teleport(&t),
+                        None => self.send(&p::accept_teleportation(t.id))?,
+                    }
                     if !self.loaded_sent {
                         self.loaded_sent = true;
                         self.send(&p::player_loaded())?;
                     }
+                }
+                play_cb::LEVEL_CHUNK_WITH_LIGHT => {
+                    if let Some(game) = &self.game {
+                        let count = game.world.lock().map(|w| w.section_count()).unwrap_or(24);
+                        let (cx, cz, sections) = crate::world::chunk::read_chunk_packet(&mut r, count)?;
+                        game.load_chunk(cx, cz, sections);
+                    }
+                }
+                play_cb::FORGET_LEVEL_CHUNK => {
+                    let packed = r.i64()?;
+                    if let Some(game) = &self.game {
+                        game.unload_chunk(packed as i32, (packed >> 32) as i32);
+                    }
+                }
+                play_cb::BLOCK_UPDATE => {
+                    let (x, y, z) = crate::world::chunk::unpack_block_pos(r.i64()?);
+                    let state = r.varint()?;
+                    if let Some(game) = &self.game {
+                        game.set_block(x, y, z, state.clamp(0, u16::MAX as i32) as u16);
+                    }
+                }
+                play_cb::SECTION_BLOCKS_UPDATE => {
+                    let (sx, sy, sz) = crate::world::chunk::unpack_section_pos(r.i64()?);
+                    let n = r.varint()?;
+                    if !(0..=4096).contains(&n) {
+                        return Err(End::Error("Bad block update from the server.".into()));
+                    }
+                    for _ in 0..n {
+                        let v = r.varlong()?;
+                        if let Some(game) = &self.game {
+                            let state = (v >> 12).clamp(0, u16::MAX as i64) as u16;
+                            let x = sx * 16 + ((v >> 8) & 15) as i32;
+                            let z = sz * 16 + ((v >> 4) & 15) as i32;
+                            let y = sy * 16 + (v & 15) as i32;
+                            game.set_block(x, y, z, state);
+                        }
+                    }
+                }
+                play_cb::SET_HEALTH => {
+                    let (health, food) = p::read_health(&mut r)?;
+                    emit(Event::Health { health, food });
+                }
+                play_cb::SET_HELD_SLOT => {
+                    let slot = r.varint()?;
+                    emit(Event::HeldSlot { slot });
                 }
                 play_cb::CHUNK_BATCH_FINISHED => {
                     // We don't draw the world yet, so ask for chunks slowly.

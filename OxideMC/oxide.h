@@ -2,9 +2,40 @@
 #ifndef OXIDE_H
 #define OXIDE_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/// One section's mesh. clear_all != 0: forget every mesh. index_count == 0:
+/// remove the section at (x, y, z). Vertices are 16 bytes: float x, y, z
+/// (inside the section) then RGBA bytes. Free with oxide_free_mesh(handle).
+typedef struct {
+    int32_t x, y, z;
+    int32_t clear_all;
+    uint32_t vertex_count;
+    uint32_t index_count;
+    uint32_t opaque_index_count;
+    const uint8_t *vertices;
+    const uint32_t *indices;
+    uint64_t handle;
+} OxideMesh;
+
+/// Takes the next mesh into *out. Returns 1, or 0 when there is none.
+int32_t oxide_next_mesh(OxideMesh *out);
+void oxide_free_mesh(uint64_t handle);
+
+/// This frame's view-projection matrix (16 floats, column-major, relative to
+/// the eye) and eye position (3 doubles). Returns 1 when in a world.
+int32_t oxide_camera(float aspect, float *matrix, double *eye);
+
+/// Touch controls: forward/strafe -1..1 (forward, right positive), flags 0/1.
+void oxide_input(float forward, float strafe, int32_t jump, int32_t sneak, int32_t sprint);
+/// Turns the camera by degrees (positive pitch looks down).
+void oxide_look(float dyaw, float dpitch);
+/// Selects a hotbar slot, 0..8.
+void oxide_select_slot(int32_t slot);
 
 /// Runs a JSON command, e.g. {"cmd":"chat","text":"hi"}.
 void oxide_send(const char *json);
