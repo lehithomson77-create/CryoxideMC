@@ -29,6 +29,7 @@ pub mod proto;
 mod session;
 mod social;
 mod friends;
+mod loot;
 mod skins;
 mod structures;
 mod survival;

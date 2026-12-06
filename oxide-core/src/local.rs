@@ -190,6 +190,20 @@ fn facing_offset(f: &str) -> (i32, i32) {
     }
 }
 
+/// The other half of a double chest.
+fn chest_partner(state: u16, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
+    let (dx, dz) = facing_offset(prop(state, "facing")?);
+    // Clockwise of the facing, seen from above (north → east).
+    let (cx, cz) = (-dz, dx);
+    // A left half joins the chest clockwise of it; a right half the one
+    // the other way (as the game connects them).
+    match prop(state, "type")? {
+        "left" => Some((x + cx, y, z + cz)),
+        "right" => Some((x - cx, y, z - cz)),
+        _ => None,
+    }
+}
+
 /// The other half of a bed, door or tall plant.
 fn partner(state: u16, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
     let name = name_of(state);
@@ -283,8 +297,11 @@ pub struct LocalWorld {
     containers: Mutex<HashMap<(i32, i32, i32), Container>>,
     /// What's written on signs.
     signs: Mutex<HashMap<(i32, i32, i32), [String; 4]>>,
+    /// Structure chests not opened yet: their loot table.
+    loot: Mutex<HashMap<(i32, i32, i32), String>>,
     /// The container whose window is open.
-    open_box: Mutex<Option<(i32, i32, i32)>>,
+    /// (Two for a double chest, its left half first.)
+    open_box: Mutex<Option<Vec<(i32, i32, i32)>>>,
     next_id: AtomicI32,
     dice: Mutex<Dice>,
     /// The game's own world generation (None: OxideMC's simple one).
@@ -328,6 +345,11 @@ impl LocalWorld {
                         out.push_str(&format!("slot {bx} {by} {bz} {i} {} {} {}\n", s.item_name(), s.count, s.damage));
                     }
                 }
+            }
+        }
+        if let Ok(loot) = self.loot.lock() {
+            for ((bx, by, bz), table) in loot.iter() {
+                out.push_str(&format!("loot {bx} {by} {bz} {table}\n"));
             }
         }
         if let Ok(signs) = self.signs.lock() {
@@ -645,8 +667,15 @@ impl LocalWorld {
     /// Takes a container out of the world (its block is gone): its items
     /// fall out.
     fn spill(&self, game: &Game, x: i32, y: i32, z: i32) {
+        if let Some(table) = self.loot.lock().ok().and_then(|mut l| l.remove(&(x, y, z))) {
+            let mut c = Container::new("generic_9x3");
+            crate::loot::fill(&table, &mut c.slots, self.seed ^ (x as i64 as u64) ^ ((z as i64 as u64) << 20) ^ ((y as i64 as u64) << 40));
+            if let Ok(mut b) = self.containers.lock() {
+                b.entry((x, y, z)).or_insert(c);
+            }
+        }
         let Some(c) = self.containers.lock().ok().and_then(|mut b| b.remove(&(x, y, z))) else { return };
-        if self.open_box.lock().map(|o| *o == Some((x, y, z))).unwrap_or(false) {
+        if self.open_box.lock().map(|o| o.as_ref().map_or(false, |v| v.contains(&(x, y, z)))).unwrap_or(false) {
             if let Ok(mut o) = self.open_box.lock() {
                 *o = None;
             }
@@ -668,6 +697,15 @@ impl LocalWorld {
         self.record(x, y, z, 0);
         self.spill(game, x, y, z);
         self.forget_sign(game, x, y, z);
+        if let Some((ox, oy, oz)) = chest_partner(state, x, y, z) {
+            let other = game.world.lock().ok().and_then(|w| w.block(ox, oy, oz)).unwrap_or(0);
+            if name_of(other) == name_of(state) {
+                if let Some(single) = with_prop(other, "type", "single") {
+                    game.set_block(ox, oy, oz, single);
+                    self.record(ox, oy, oz, single);
+                }
+            }
+        }
         // Beds, doors and tall plants go in one piece.
         let mut drop_state = state;
         if let Some((ox, oy, oz)) = partner(state, x, y, z) {
@@ -684,7 +722,16 @@ impl LocalWorld {
         if self.survival {
             let tool = game.held_item().unwrap_or_default();
             if let Some((item, n)) = drop_of(drop_state, &tool, self.roll()) {
-                self.give_or_drop(game, &item, n);
+                // It pops out where the block was.
+                if let Some(id) = item_id(&item) {
+                    let max = survival::max_stack(&item);
+                    let mut left = n;
+                    while left > 0 {
+                        let k = left.min(max);
+                        left -= k;
+                        self.drop_item(game, survival::stack(id, k), (x as f64 + 0.5, y as f64 + 0.25, z as f64 + 0.5), None, 10);
+                    }
+                }
             }
             if block_of(state as u32).hardness > 0.0 {
                 self.wear_held(game, if tool.ends_with("_sword") { 2 } else { 1 });
@@ -805,6 +852,24 @@ impl LocalWorld {
                         return;
                     }
                 }
+                // A chest next to a single chest facing the same way joins it.
+                let mut state = state;
+                if matches!(name_of(state), "chest" | "trapped_chest") && !sneaking {
+                    if let Some((dx, dz)) = prop(state, "facing").map(facing_offset) {
+                        let (cx, cz) = (-dz, dx);
+                        for (sx, sz, mine, theirs) in [(cx, cz, "left", "right"), (-cx, -cz, "right", "left")] {
+                            let other = game.world.lock().ok().and_then(|w| w.block(x + sx, y, z + sz)).unwrap_or(0);
+                            if name_of(other) == name_of(state) && prop(other, "type") == Some("single") && prop(other, "facing") == prop(state, "facing") {
+                                if let (Some(a), Some(b)) = (with_prop(state, "type", mine), with_prop(other, "type", theirs)) {
+                                    state = a;
+                                    game.server_block(x + sx, y, z + sz, b);
+                                    self.record(x + sx, y, z + sz, b);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
                 game.server_block(x, y, z, state);
                 self.record(x, y, z, state);
                 if name_of(state).ends_with("_sign") {
@@ -850,8 +915,21 @@ impl LocalWorld {
                     return true;
                 }
             }
-            let key = if name == "ender_chest" { ENDER } else { (x, y, z) };
-            self.open_container(game, key, menu, title);
+            let mut keys = vec![if name == "ender_chest" { ENDER } else { (x, y, z) }];
+            let mut title = title;
+            // Half of a double chest: both halves, the left one first.
+            if let Some((ox, oy, oz)) = chest_partner(state, x, y, z) {
+                let other = game.world.lock().ok().and_then(|w| w.block(ox, oy, oz)).unwrap_or(0);
+                if name_of(other) == name && chest_partner(other, ox, oy, oz) == Some((x, y, z)) {
+                    if prop(state, "type") == Some("left") {
+                        keys.push((ox, oy, oz));
+                    } else {
+                        keys.insert(0, (ox, oy, oz));
+                    }
+                    title = "Large Chest";
+                }
+            }
+            self.open_container(game, keys, menu, title);
             if name.ends_with("chest") {
                 sound::play(if name == "ender_chest" { "block.ender_chest.open" } else { "block.chest.open" }, 0.5, 1.0);
             } else if name == "barrel" {
@@ -1031,22 +1109,43 @@ impl LocalWorld {
         emit(Event::OpenScreen {});
     }
 
-    fn open_container(&self, game: &Game, key: (i32, i32, i32), menu: &'static str, title: &str) {
-        let c = {
-            let Ok(mut boxes) = self.containers.lock() else { return };
-            boxes.entry(key).or_insert_with(|| Container::new(menu)).clone()
-        };
-        if let Ok(mut inv) = game.inventory.lock() {
-            let mut w = Window::new(BOX, menu, title, c.slots.len());
-            for (i, s) in c.slots.iter().enumerate() {
-                w.slots[i] = s.clone();
+    fn open_container(&self, game: &Game, keys: Vec<(i32, i32, i32)>, menu: &'static str, title: &str) {
+        // Structure chests get their loot the first time they're opened.
+        for k in &keys {
+            let table = self.loot.lock().ok().and_then(|mut l| l.remove(k));
+            if let Some(table) = table {
+                let mut c = Container::new(menu);
+                let seed = self.seed ^ (k.0 as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (k.1 as i64 as u64).wrapping_mul(0xC2B2_AE3D) ^ (k.2 as i64 as u64).wrapping_mul(0x1656_67B1);
+                crate::loot::fill(&table, &mut c.slots, seed);
+                if let Ok(mut boxes) = self.containers.lock() {
+                    boxes.entry(*k).or_insert(c);
+                }
+                self.dirty.store(true, Ordering::SeqCst);
             }
-            w.data = [c.burn, c.burn_total, c.cook, c.cook_total];
+        }
+        let parts: Vec<Container> = {
+            let Ok(mut boxes) = self.containers.lock() else { return };
+            keys.iter().map(|k| boxes.entry(*k).or_insert_with(|| Container::new(menu)).clone()).collect()
+        };
+        let total: usize = parts.iter().map(|c| c.slots.len()).sum();
+        let menu = if parts.len() == 2 { "generic_9x6" } else { menu };
+        if let Ok(mut inv) = game.inventory.lock() {
+            let mut w = Window::new(BOX, menu, title, total);
+            let mut i = 0;
+            for c in &parts {
+                for s in &c.slots {
+                    w.slots[i] = s.clone();
+                    i += 1;
+                }
+            }
+            if let Some(c) = parts.first() {
+                w.data = [c.burn, c.burn_total, c.cook, c.cook_total];
+            }
             inv.open = Some(w);
             inv.mirror_to_open();
         }
         if let Ok(mut o) = self.open_box.lock() {
-            *o = Some(key);
+            *o = Some(keys);
         }
         game.emit_inventory();
         emit(Event::OpenScreen {});
@@ -1081,7 +1180,7 @@ impl LocalWorld {
                 back.push(c);
             }
         }
-        if let Some(key) = open_box {
+        if let Some(key) = open_box.and_then(|v| v.first().copied()) {
             if key == ENDER {
                 sound::play("block.ender_chest.close", 0.5, 1.0);
             } else {
@@ -1105,7 +1204,7 @@ impl LocalWorld {
     fn click(&self, game: &Game, slot: i16, button: u8, mode: i32) {
         let mut dropped: Vec<ItemStack> = Vec::new();
         let creative = !self.survival;
-        let open_box = self.open_box.lock().ok().and_then(|o| *o);
+        let open_box = self.open_box.lock().ok().and_then(|o| o.clone());
         {
             let Ok(mut guard) = game.inventory.lock() else { return };
             let inv = &mut *guard;
@@ -1307,10 +1406,16 @@ impl LocalWorld {
                     craft(slots);
                     // A container keeps what's in its slots.
                     if matches!(layout, Layout::Box | Layout::Furnace) {
-                        if let (Some(key), Ok(mut boxes)) = (open_box, self.containers.lock()) {
-                            if let Some(c) = boxes.get_mut(&key) {
-                                for j in 0..own.min(c.slots.len()) {
-                                    c.slots[j] = slots[j].clone();
+                        if let (Some(keys), Ok(mut boxes)) = (open_box.as_ref(), self.containers.lock()) {
+                            let mut at = 0;
+                            for key in keys {
+                                if let Some(c) = boxes.get_mut(key) {
+                                    for j in 0..c.slots.len() {
+                                        if at + j < own {
+                                            c.slots[j] = slots[at + j].clone();
+                                        }
+                                    }
+                                    at += c.slots.len();
                                 }
                             }
                         }
@@ -1333,7 +1438,7 @@ impl LocalWorld {
 
     /// Furnaces burn and cook, a tick at a time.
     fn tick_furnaces(&self, game: &Game, tick: u64) {
-        let open = self.open_box.lock().ok().and_then(|o| *o);
+        let open = self.open_box.lock().ok().and_then(|o| o.clone()).filter(|v| v.len() == 1).map(|v| v[0]);
         let mut lit_changes = Vec::new();
         let mut open_update: Option<(Container, bool)> = None;
         {
@@ -2126,6 +2231,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
     let mut items: Vec<(usize, String, i32, i32)> = Vec::new();
     let mut boxes: HashMap<(i32, i32, i32), Container> = HashMap::new();
     let mut signs: HashMap<(i32, i32, i32), [String; 4]> = HashMap::new();
+    let mut loot: HashMap<(i32, i32, i32), String> = HashMap::new();
     let mut edits = HashMap::new();
     for l in saved.lines() {
         if let Some(v) = l.strip_prefix("seed ") {
@@ -2167,6 +2273,13 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                     let n: Vec<i32> = p[4..8].iter().map(|x| x.parse().unwrap_or(0)).collect();
                     (c.burn, c.burn_total, c.cook, c.cook_total) = (n[0], n[1], n[2], n[3]);
                     boxes.insert((pos[0], pos[1], pos[2]), c);
+                }
+            }
+        } else if let Some(v) = l.strip_prefix("loot ") {
+            let p: Vec<&str> = v.split_whitespace().collect();
+            if p.len() == 4 {
+                if let (Ok(x), Ok(y), Ok(z)) = (p[0].parse(), p[1].parse(), p[2].parse()) {
+                    loot.insert((x, y, z), p[3].to_string());
                 }
             }
         } else if let Some(v) = l.strip_prefix("sign ") {
@@ -2255,6 +2368,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
         drops: Mutex::new(HashMap::new()),
         containers: Mutex::new(boxes),
         signs: Mutex::new(signs),
+        loot: Mutex::new(loot),
         open_box: Mutex::new(None),
         next_id: AtomicI32::new(1_000_000),
         dice: Mutex::new(Dice(seed | 1)),
@@ -2363,8 +2477,19 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
             for (cx, cz) in &missing {
                 match &world.gen {
                     Some(g) => {
-                        let sections = g.generate(*cx, *cz);
+                        let (sections, chests) = g.generate_with_loot(*cx, *cz);
                         game.load_chunk(*cx, *cz, sections, None);
+                        if !chests.is_empty() {
+                            let opened = world.containers.lock().map(|c| c.keys().copied().collect::<HashSet<_>>()).unwrap_or_default();
+                            let edited = world.edits.lock().map(|e| e.keys().copied().collect::<HashSet<_>>()).unwrap_or_default();
+                            if let Ok(mut l) = world.loot.lock() {
+                                for (pos, table) in chests {
+                                    if !opened.contains(&pos) && !edited.contains(&pos) {
+                                        l.entry(pos).or_insert(table);
+                                    }
+                                }
+                            }
+                        }
                     }
                     None => {
                         let (sections, light) = terrain::generate(world.seed, *cx, *cz);

@@ -219,6 +219,13 @@ impl Generator {
     }
 
     pub fn generate(&self, cx: i32, cz: i32) -> Vec<Option<Section>> {
+        self.generate_with_loot(cx, cz).0
+    }
+
+    /// A chunk, and the chests in it that structures want filled from loot
+    /// tables (position, table).
+    pub fn generate_with_loot(&self, cx: i32, cz: i32) -> (Vec<Option<Section>>, Vec<((i32, i32, i32), String)>) {
+        let mut loot = Vec::new();
         let count = (self.height / 16) as usize;
         let mut area = ChunkArea { g: self, cx, cz, sections: (0..count).map(|_| None).collect(), biomes: ["plains"; 16] };
         let (bx, bz) = (cx * 16, cz * 16);
@@ -357,10 +364,11 @@ impl Generator {
                         ground[lz as usize][lx as usize] = area.height(Heightmap::OceanFloor, bx + lx, bz + lz).max(self.sea_level);
                     }
                 }
-                let mut site = SiteView { area: &mut area, ground };
+                let mut site = SiteView { area: &mut area, ground, loot: Vec::new() };
                 for p in &pieces {
                     super::structure::place_piece(p, &mut site);
                 }
+                loot = site.loot;
             }
         }
 
@@ -389,13 +397,14 @@ impl Generator {
                 f.place(&mut area, &mut r, (bx, 0, bz));
             }
         }
-        area.sections
+        (area.sections, loot)
     }
 }
 
 struct SiteView<'a, 'b> {
     area: &'a mut ChunkArea<'b>,
     ground: [[i32; 16]; 16],
+    loot: Vec<((i32, i32, i32), String)>,
 }
 
 impl<'a, 'b> super::structure::Site for SiteView<'a, 'b> {
@@ -414,6 +423,9 @@ impl<'a, 'b> super::structure::Site for SiteView<'a, 'b> {
     }
     fn filler(&self) -> u16 {
         self.area.g.dirt
+    }
+    fn loot(&mut self, x: i32, y: i32, z: i32, table: &str) {
+        self.loot.push(((x, y, z), table.to_string()));
     }
 }
 

@@ -136,6 +136,8 @@ pub struct Template {
     /// into what they leave behind).
     pub blocks: Vec<([i32; 3], u16)>,
     pub jigsaws: Vec<Jigsaw>,
+    /// Chests (and the like) that get filled from a loot table.
+    pub loot: Vec<([i32; 3], String)>,
 }
 
 /// A point turned `rot` quarter turns clockwise about the origin.
@@ -214,6 +216,8 @@ pub struct Piece {
     pub origin: [i32; 3],
     pub rot: u8,
     pub terrain: bool,
+    /// Fill the air under its bottom so it doesn't float (surface ones).
+    pub fill: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -254,6 +258,8 @@ pub trait Site {
     /// The first free block above the ground at a column of this chunk.
     fn surface(&self, x: i32, z: i32) -> i32;
     fn filler(&self) -> u16;
+    /// A chest here gets filled from this loot table when first opened.
+    fn loot(&mut self, _x: i32, _y: i32, _z: i32, _table: &str) {}
 }
 
 /// Puts the parts of a piece that fall in this chunk.
@@ -271,16 +277,24 @@ pub fn place_piece(piece: &Piece, site: &mut dyn Site) {
         }
         let y = if piece.terrain { site.surface(w[0], w[2]) - 1 + p[1] } else { w[1] };
         site.set(w[0], y, w[2], rotate_state(*state, piece.rot));
-        if !piece.terrain && p[1] == 0 && *state != 0 {
+        if piece.fill && !piece.terrain && p[1] == 0 && *state != 0 {
             bottoms.push((w[0], y, w[2]));
         }
+    }
+    for (p, table) in &piece.template.loot {
+        let w = piece.world(*p);
+        if w[0] < chunk.min[0] || w[0] > chunk.max[0] || w[2] < chunk.min[2] || w[2] > chunk.max[2] {
+            continue;
+        }
+        let y = if piece.terrain { site.surface(w[0], w[2]) - 1 + p[1] } else { w[1] };
+        site.loot(w[0], y, w[2], table);
     }
     // Fill under the bottom of fixed-height pieces so they don't float.
     let filler = site.filler();
     for (x, y, z) in bottoms {
         for d in 1..=8 {
             match site.get(x, y - d, z) {
-                Some(s) if s == 0 || crate::world::block::shape(s).is_liquid() => site.set(x, y - d, z, filler),
+                Some(0) => site.set(x, y - d, z, filler),
                 _ => break,
             }
         }
@@ -320,7 +334,20 @@ fn shuffle<T>(v: &mut [T], r: &mut Xoroshiro) {
 /// Joins pieces from `start_pool` at (`x`, `z`) into a structure, up to
 /// `depth` joins away and `max_dist` blocks from the start.
 #[allow(clippy::too_many_arguments)]
-pub fn assemble(lib: &dyn Library, start_pool: &str, x: i32, z: i32, depth: u32, max_dist: i32, start_jigsaw: Option<&str>, r: &mut Xoroshiro) -> Vec<Piece> {
+/// `start_y`: where the start piece goes (None: on the ground).
+#[allow(clippy::too_many_arguments)]
+pub fn assemble(
+    lib: &dyn Library,
+    start_pool: &str,
+    x: i32,
+    z: i32,
+    start_y: Option<i32>,
+    depth: u32,
+    max_dist: i32,
+    start_jigsaw: Option<&str>,
+    r: &mut Xoroshiro,
+) -> Vec<Piece> {
+    let fill = start_y.is_none();
     let Some(pool) = lib.pool(start_pool) else { return Vec::new() };
     let mut choices: Vec<PoolElement> = pool.elements.iter().flatten().cloned().collect();
     if choices.is_empty() {
@@ -333,8 +360,8 @@ pub fn assemble(lib: &dyn Library, start_pool: &str, x: i32, z: i32, depth: u32,
     // The start sits with its bottom layer one block into the ground, or
     // with the named jigsaw at the spot.
     let anchor = start_jigsaw.and_then(|n| tpl.jigsaws.iter().find(|j| j.name == n)).map(|j| rotate_pos(j.pos, rot)).unwrap_or([0, 0, 0]);
-    let origin = [x - anchor[0], ground - 1 - anchor[1], z - anchor[2]];
-    let start = Piece { template: tpl, origin, rot, terrain: el.terrain };
+    let origin = [x - anchor[0], start_y.unwrap_or(ground - 1) - anchor[1], z - anchor[2]];
+    let start = Piece { template: tpl, origin, rot, terrain: el.terrain && fill, fill };
     let limit = Bounds { min: [x - max_dist, i32::MIN / 2, z - max_dist], max: [x + max_dist, i32::MAX / 2, z + max_dist] };
     let mut pieces = vec![start];
     let mut boxes = vec![pieces[0].bounds()];
@@ -382,7 +409,7 @@ pub fn assemble(lib: &dyn Library, start_pool: &str, x: i32, z: i32, depth: u32,
                         if el.terrain {
                             origin[1] = lib.height(target_pos[0], target_pos[2]) - 1;
                         }
-                        let piece = Piece { template: tpl.clone(), origin, rot, terrain: el.terrain };
+                        let piece = Piece { template: tpl.clone(), origin, rot, terrain: el.terrain && fill, fill };
                         let b = piece.bounds();
                         if !b.inside_xz(&limit) {
                             continue;
@@ -475,9 +502,9 @@ mod tests {
             priority: 0,
         };
         // A 5-long street with a door socket on its east side.
-        let street = Template { size: [5, 1, 3], blocks: vec![([0, 0, 0], 1)], jigsaws: vec![j([4, 0, 1], Face::East, "street", "house", "houses")] };
+        let street = Template { size: [5, 1, 3], blocks: vec![([0, 0, 0], 1)], jigsaws: vec![j([4, 0, 1], Face::East, "street", "house", "houses")], loot: Vec::new() };
         // A house whose jigsaw faces west.
-        let house = Template { size: [4, 4, 4], blocks: vec![([0, 0, 0], 1)], jigsaws: vec![j([0, 0, 2], Face::West, "house", "", "")] };
+        let house = Template { size: [4, 4, 4], blocks: vec![([0, 0, 0], 1)], jigsaws: vec![j([0, 0, 2], Face::West, "house", "", "")], loot: Vec::new() };
         let mut pools = HashMap::new();
         pools.insert("start".into(), Arc::new(Pool { elements: vec![Some(PoolElement { template: "street".into(), terrain: false })], fallback: None }));
         pools.insert("houses".into(), Arc::new(Pool { elements: vec![Some(PoolElement { template: "house".into(), terrain: false })], fallback: None }));
@@ -486,7 +513,7 @@ mod tests {
         templates.insert("house".into(), Arc::new(house));
         let lib = Lib { pools, templates };
         let mut r = Xoroshiro::from_seed(3);
-        let pieces = assemble(&lib, "start", 0, 0, 3, 80, None, &mut r);
+        let pieces = assemble(&lib, "start", 0, 0, None, 3, 80, None, &mut r);
         assert_eq!(pieces.len(), 2, "street and house");
         // The house's jigsaw sits right next to the street's.
         let sj = pieces[0].world([4, 0, 1]);

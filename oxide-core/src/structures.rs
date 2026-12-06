@@ -57,6 +57,9 @@ pub fn parse_template(data: &[u8]) -> Option<Template> {
             continue;
         }
         let p = [pos[0], pos[1], pos[2]];
+        if let Some(table) = b.get("nbt").and_then(|n| n.get("LootTable")).and_then(|l| l.as_str()) {
+            t.loot.push((p, short(table).to_string()));
+        }
         if name == "jigsaw" {
             let data = b.get("nbt");
             let s = |k: &str| data.and_then(|d| d.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -84,9 +87,22 @@ pub fn parse_template(data: &[u8]) -> Option<Template> {
     Some(t)
 }
 
+/// Where a jigsaw structure's start piece goes.
+#[derive(Clone, Copy, Debug)]
+enum StartY {
+    /// On the ground, this far up (or down: trail ruins are buried).
+    Ground(i32),
+    /// At a height between these (ancient cities deep down).
+    Absolute(i32, i32),
+}
+
 #[derive(Clone, Debug)]
 enum Kind {
-    Jigsaw { start_pool: String, size: u32, max_dist: i32, start_jigsaw: Option<String> },
+    Jigsaw { start_pool: String, size: u32, max_dist: i32, start_jigsaw: Option<String>, start: StartY },
+    DesertPyramid,
+    JungleTemple,
+    SwampHut,
+    Mineshaft,
     Igloo,
     Shipwreck { beached: bool },
     OceanRuin { warm: bool },
@@ -172,10 +188,36 @@ impl Structures {
                     _ => {}
                 }
                 let kind = match short(def.get("type").and_then(|t| t.as_str()).unwrap_or("")) {
+                    // Pool aliases (trial chambers) aren't handled yet.
+                    "jigsaw" if def.get("pool_aliases").and_then(|a| a.as_array()).map_or(false, |a| !a.is_empty()) => Kind::Unsupported,
                     "jigsaw" => {
-                        let max_dist = def.get("max_distance_from_center").and_then(|m| m.as_f64()).unwrap_or(80.0) as i32;
+                        let max_dist = match def.get("max_distance_from_center") {
+                            Some(Value::Number(n)) => n.as_f64().unwrap_or(80.0) as i32,
+                            Some(o) => o.get("horizontal").and_then(|h| h.as_f64()).unwrap_or(80.0) as i32,
+                            None => 80,
+                        };
                         reach = reach.max(max_dist / 16 + 2);
+                        let anchor = |a: &Value| -> i32 {
+                            if let Some(n) = a.get("absolute").and_then(|n| n.as_i64()) {
+                                n as i32
+                            } else if let Some(n) = a.get("above_bottom").and_then(|n| n.as_i64()) {
+                                -64 + n as i32
+                            } else if let Some(n) = a.get("below_top").and_then(|n| n.as_i64()) {
+                                319 - n as i32
+                            } else {
+                                0
+                            }
+                        };
+                        let h = def.get("start_height").cloned().unwrap_or(Value::Null);
+                        let (lo, hi) = if h.get("min_inclusive").is_some() {
+                            (anchor(h.get("min_inclusive").unwrap_or(&Value::Null)), anchor(h.get("max_inclusive").unwrap_or(&Value::Null)))
+                        } else {
+                            let a = anchor(&h);
+                            (a, a)
+                        };
+                        let start = if def.get("project_start_to_heightmap").is_some() { StartY::Ground(lo) } else { StartY::Absolute(lo, hi.max(lo)) };
                         Kind::Jigsaw {
+                            start,
                             start_pool: def.get("start_pool").and_then(|s| s.as_str()).unwrap_or("").to_string(),
                             size: def.get("size").and_then(|s| s.as_f64()).unwrap_or(6.0) as u32,
                             max_dist,
@@ -183,16 +225,17 @@ impl Structures {
                         }
                     }
                     "igloo" => Kind::Igloo,
+                    "desert_pyramid" => Kind::DesertPyramid,
+                    "jungle_temple" => Kind::JungleTemple,
+                    "swamp_hut" => Kind::SwampHut,
+                    "mineshaft" => {
+                        reach = reach.max(6);
+                        Kind::Mineshaft
+                    }
                     "shipwreck" => Kind::Shipwreck { beached: def.get("is_beached").and_then(|b| b.as_bool()).unwrap_or(false) },
                     "ocean_ruin" => Kind::OceanRuin { warm: def.get("biome_temp").and_then(|b| b.as_str()) == Some("warm") },
                     "ruined_portal" => Kind::RuinedPortal,
                     _ => Kind::Unsupported,
-                };
-                // Only villages and the others we can build for now: the
-                // jigsaw structures that aren't villages wait their turn.
-                let kind = match kind {
-                    Kind::Jigsaw { ref start_pool, .. } if !start_pool.contains("village") => Kind::Unsupported,
-                    k => k,
                 };
                 structures.push((Def { biomes, kind }, e.get("weight").and_then(|w| w.as_f64()).unwrap_or(1.0) as i32));
             }
@@ -317,21 +360,40 @@ impl Structures {
                 continue;
             }
             let rot = r.next_int_bound(4) as u8;
-            let single = |t: Option<Arc<Template>>, y: i32| -> Vec<Piece> {
+            let place = |t: Option<Arc<Template>>, y: i32, fill: bool| -> Vec<Piece> {
                 t.map(|template| {
                     let s = template.size;
                     // Centred on the spot.
                     let c = crate::world::gen::structure::rotate_pos([s[0] / 2, 0, s[2] / 2], rot);
-                    vec![Piece { template, origin: [bx - c[0], y, bz - c[2]], rot, terrain: false }]
+                    vec![Piece { template, origin: [bx - c[0], y, bz - c[2]], rot, terrain: false, fill }]
                 })
                 .unwrap_or_default()
             };
+            let single = |t: Option<Arc<Template>>, y: i32| place(t, y, false);
             pieces = match &def.kind {
-                Kind::Jigsaw { start_pool, size, max_dist, start_jigsaw } => {
+                Kind::Jigsaw { start_pool, size, max_dist, start_jigsaw, start } => {
                     let lib = Lib { s: self, g, heights: RefCell::new(HashMap::new()) };
-                    assemble(&lib, start_pool, bx, bz, *size, *max_dist, start_jigsaw.as_deref(), &mut r)
+                    let y = match *start {
+                        StartY::Ground(0) => None,
+                        StartY::Ground(off) => Some(ground + off),
+                        StartY::Absolute(lo, hi) => Some(lo + r.next_int_bound(hi - lo + 1)),
+                    };
+                    assemble(&lib, start_pool, bx, bz, y, *size, *max_dist, start_jigsaw.as_deref(), &mut r)
                 }
-                Kind::Igloo => single(self.template("igloo/top"), ground - 1),
+                Kind::DesertPyramid => {
+                    let (t, floor) = crate::world::gen::builtin::desert_pyramid();
+                    place(Some(t), ground - 1 - floor, true)
+                }
+                Kind::JungleTemple => place(Some(crate::world::gen::builtin::jungle_temple(&mut r)), ground - 1, true),
+                Kind::SwampHut => {
+                    let (t, _) = crate::world::gen::builtin::swamp_hut();
+                    place(Some(t), (ground - 1).max(g.sea_level - 2), true)
+                }
+                Kind::Mineshaft => {
+                    let y = (-30 + r.next_int_bound(61)).min(ground - 15);
+                    crate::world::gen::builtin::mineshaft(bx, y, bz, &mut r)
+                }
+                Kind::Igloo => place(self.template("igloo/top"), ground - 1, true),
                 Kind::Shipwreck { beached } => {
                     let t = self.pick_template("shipwreck", &|_| true, &mut r);
                     let sink = if *beached { 2 } else { 1 + r.next_int_bound(3) };
