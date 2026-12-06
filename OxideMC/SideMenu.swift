@@ -87,6 +87,8 @@ struct FriendsPage: View {
     @ObservedObject private var engine = Engine.shared
     @State private var adding = false
     @State private var gamertag = ""
+    @State private var addingOxide = false
+    @State private var minecraftName = ""
 
     var body: some View {
         List {
@@ -95,6 +97,7 @@ struct FriendsPage: View {
                     Text("Sign in with Microsoft to see your Xbox friends.").foregroundStyle(.secondary)
                 }
             } else {
+                if engine.friendsServiceOn { oxideSections }
                 if let error = engine.friendsError {
                     Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                 }
@@ -112,14 +115,47 @@ struct FriendsPage: View {
             }
         }
         .overlay { if engine.friendsLoading && engine.friends.isEmpty { ProgressView() } }
-        .refreshable { engine.refreshFriends() }
-        .onAppear { if engine.playerName != nil { engine.refreshFriends() } }
+        .refreshable {
+            engine.refreshFriends()
+            if engine.friendsServiceOn { engine.refreshOxideFriends() }
+        }
+        .onAppear {
+            if engine.playerName != nil {
+                engine.refreshFriends()
+                if engine.friendsServiceOn { engine.refreshOxideFriends() }
+            }
+        }
         .navigationTitle("Friends")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { adding = true } label: { Label("Add friend", systemImage: "person.badge.plus") }
+                if engine.friendsServiceOn {
+                    Menu {
+                        Button { addingOxide = true } label: { Label("By Minecraft name (OxideMC)", systemImage: "cube") }
+                        Button { adding = true } label: { Label("By Xbox gamertag", systemImage: "gamecontroller") }
+                    } label: { Label("Add friend", systemImage: "person.badge.plus") }
                     .disabled(engine.playerName == nil)
+                } else {
+                    Button { adding = true } label: { Label("Add friend", systemImage: "person.badge.plus") }
+                        .disabled(engine.playerName == nil)
+                }
             }
+        }
+        .alert("Add an OxideMC friend", isPresented: $addingOxide) {
+            TextField("Minecraft name", text: $minecraftName)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Send request") {
+                engine.requestFriend(minecraftName)
+                minecraftName = ""
+            }
+            Button("Cancel", role: .cancel) { minecraftName = "" }
+        } message: {
+            Text("They'll get a friend request next time they open OxideMC.")
+        }
+        .alert("Friends", isPresented: Binding(get: { engine.oxideFriendsMessage != nil }, set: { if !$0 { engine.oxideFriendsMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(engine.oxideFriendsMessage ?? "")
         }
         .alert("Add a friend", isPresented: $adding) {
             TextField("Gamertag", text: $gamertag)
@@ -132,6 +168,74 @@ struct FriendsPage: View {
             Button("Cancel", role: .cancel) { gamertag = "" }
         } message: {
             Text("They'll show as a friend once they add you back on Xbox.")
+        }
+    }
+
+    /// Friends on OxideMC: requests, invites, who's where (and joining them).
+    @ViewBuilder private var oxideSections: some View {
+        if let error = engine.oxideFriendsError {
+            Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+        }
+        if !engine.invites.isEmpty {
+            Section("Invites") {
+                ForEach(engine.invites) { inv in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(inv.name).font(.headline)
+                            Text("Invited you to \(inv.server)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Join") { engine.joinFriend(name: inv.name, server: inv.server, invite: inv.id) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .swipeActions { Button("Dismiss", role: .destructive) { engine.dismissInvite(inv) } }
+                }
+            }
+        }
+        if !engine.friendRequests.isEmpty {
+            Section("Friend requests") {
+                ForEach(engine.friendRequests, id: \.uuid) { req in
+                    HStack {
+                        Text(req.name).font(.headline)
+                        Spacer()
+                        Button("Accept") { engine.acceptFriend(req.uuid) }.buttonStyle(.borderedProminent)
+                        Button("Decline") { engine.declineFriend(req.uuid) }.buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+        Section("OxideMC friends") {
+            if engine.oxideFriends.isEmpty {
+                Text("No OxideMC friends yet. Tap + to add someone by their Minecraft name.").foregroundStyle(.secondary)
+            }
+            ForEach(engine.oxideFriends) { f in
+                HStack(spacing: 12) {
+                    Text(String(f.name.prefix(1)).uppercased())
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Color.orange.opacity(0.8))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle().fill(f.online ? Color.green : Color.gray).frame(width: 11, height: 11)
+                            .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(f.name).font(.headline)
+                        Text(f.statusText).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    if let server = f.server, f.online {
+                        Button("Join") { engine.joinFriend(name: f.name, server: server) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+                .swipeActions {
+                    Button(role: .destructive) { engine.removeOxideFriend(f.uuid) } label: { Label("Remove", systemImage: "person.badge.minus") }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(f.name), \(f.statusText)")
+            }
         }
     }
 
@@ -169,6 +273,7 @@ struct SettingsPage: View {
     @AppStorage("virtualCursor") private var virtualCursor = false
     @AppStorage("haptics") private var haptics = true
     @AppStorage("soundVolume") private var soundVolume = 1.0
+    @AppStorage("shareServer") private var shareServer = true
 
     var body: some View {
         Form {
@@ -196,6 +301,16 @@ struct SettingsPage: View {
                 }
                 Toggle("Virtual cursor in inventories", isOn: $virtualCursor)
                 Toggle("Vibration", isOn: $haptics)
+            }
+            if Engine.shared.friendsServiceOn {
+                Section {
+                    Toggle("Let friends join my server", isOn: $shareServer)
+                        .onChange(of: shareServer) { Engine.shared.setShareServer($0) }
+                } header: {
+                    Text("Friends")
+                } footer: {
+                    Text("OxideMC friends see the server you're on and can join you. Servers on your home network are never shared.")
+                }
             }
         }
         .onChange(of: fov) { _ in Engine.shared.pushSettings() }

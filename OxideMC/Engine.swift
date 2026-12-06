@@ -31,6 +31,31 @@ struct FriendEntry: Identifiable, Equatable {
     let mutual: Bool
 }
 
+/// A friend on the OxideMC friends service.
+struct OxideFriendEntry: Identifiable, Equatable {
+    var id: String { uuid }
+    let uuid: String
+    let name: String
+    let online: Bool
+    let status: String
+    let server: String?
+
+    var statusText: String {
+        switch status {
+        case "server": return server.map { "Playing on \($0)" } ?? "Playing on a server"
+        case "singleplayer": return "Playing singleplayer"
+        case "menu": return "In the menus"
+        default: return "Offline"
+        }
+    }
+}
+
+struct FriendInvite: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let server: String
+}
+
 struct ServerStatus: Equatable {
     let online: Bool
     let motd: String
@@ -83,6 +108,18 @@ final class Engine: ObservableObject {
     @Published var deathMessage: String?
     /// A sign being written on.
     @Published var signEdit: SignEdit?
+    /// The OxideMC friends service (when Config has its address).
+    @Published var oxideFriends: [OxideFriendEntry] = []
+    @Published var friendRequests: [(uuid: String, name: String)] = []
+    @Published var invites: [FriendInvite] = []
+    @Published var oxideFriendsMessage: String?
+    @Published var oxideFriendsError: String?
+    /// An invite to answer from the home screen.
+    @Published var pendingInvite: FriendInvite?
+    /// A server to join (from the friends list or an invite).
+    @Published var joinRequest: Server?
+    private var seenInvites: Set<String> = []
+    var friendsServiceOn: Bool { !Config.friendsServiceURL.isEmpty }
     /// Changing the skin: waiting for Minecraft, then what it said.
     @Published var skinBusy = false
     @Published var skinResult: (ok: Bool, message: String)?
@@ -142,6 +179,14 @@ final class Engine: ObservableObject {
             let data = try? JSONSerialization.data(withJSONObject: ["cmd": "set_data_dir", "path": dir.path, "worlds": worlds.path])
             if let data, let json = String(data: data, encoding: .utf8) {
                 json.withCString { oxide_send($0) }
+            }
+            if !Config.friendsServiceURL.isEmpty {
+                let share = UserDefaults.standard.object(forKey: "shareServer") as? Bool ?? true
+                for command in [["cmd": "friends_share", "share": share] as [String: Any], ["cmd": "set_friends_service", "url": Config.friendsServiceURL]] {
+                    if let d = try? JSONSerialization.data(withJSONObject: command), let j = String(data: d, encoding: .utf8) {
+                        j.withCString { oxide_send($0) }
+                    }
+                }
             }
         }
         pushSettings()
@@ -342,6 +387,28 @@ final class Engine: ObservableObject {
         return nil
     }
 
+    func refreshOxideFriends() { send(["cmd": "refresh_oxide_friends"]) }
+    func requestFriend(_ name: String) { send(["cmd": "oxide_friend_request", "name": name.trimmingCharacters(in: .whitespaces)]) }
+    func acceptFriend(_ uuid: String) { send(["cmd": "oxide_friend_accept", "uuid": uuid]) }
+    func declineFriend(_ uuid: String) { send(["cmd": "oxide_friend_decline", "uuid": uuid]) }
+    func removeOxideFriend(_ uuid: String) { send(["cmd": "oxide_friend_remove", "uuid": uuid]) }
+    func invite(_ uuid: String) { send(["cmd": "invite_friend", "uuid": uuid]) }
+    func setShareServer(_ share: Bool) { send(["cmd": "friends_share", "share": share]) }
+
+    /// Joins a friend's server (or the one in an invite).
+    func joinFriend(name: String, server: String, invite: String? = nil) {
+        if let invite {
+            send(["cmd": "clear_invite", "id": invite])
+            invites.removeAll { $0.id == invite }
+        }
+        joinRequest = Server(name: "\(name)'s server", address: server)
+    }
+
+    func dismissInvite(_ invite: FriendInvite) {
+        send(["cmd": "clear_invite", "id": invite.id])
+        invites.removeAll { $0.id == invite.id }
+    }
+
     func uploadSkin(_ png: Data, slim: Bool) {
         skinBusy = true
         skinResult = nil
@@ -441,6 +508,30 @@ final class Engine: ObservableObject {
         case "health":
             health = (event["health"] as? NSNumber)?.floatValue ?? health
             food = (event["food"] as? NSNumber)?.intValue ?? food
+        case "oxide_friends":
+            oxideFriendsError = event["error"] as? String
+            if let m = event["message"] as? String { oxideFriendsMessage = m }
+            if let list = event["friends"] as? [[String: Any]] {
+                oxideFriends = list.map {
+                    OxideFriendEntry(uuid: $0["uuid"] as? String ?? "", name: $0["name"] as? String ?? "",
+                                     online: $0["online"] as? Bool ?? false, status: $0["status"] as? String ?? "offline",
+                                     server: $0["server"] as? String)
+                }
+            }
+            if let list = event["requests"] as? [[String: Any]] {
+                friendRequests = list.map { ($0["uuid"] as? String ?? "", $0["name"] as? String ?? "") }
+            }
+            if let list = event["invites"] as? [[String: Any]] {
+                invites = list.map { FriendInvite(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", server: $0["server"] as? String ?? "") }
+                for inv in invites where !seenInvites.contains(inv.id) {
+                    seenInvites.insert(inv.id)
+                    if inGame {
+                        append("\(inv.name) invited you to play on \(inv.server). Open Friends from the menu to join.", "system")
+                    } else {
+                        pendingInvite = inv
+                    }
+                }
+            }
         case "skin_result":
             skinBusy = false
             skinResult = (event["ok"] as? Bool ?? false, text("message"))

@@ -14,6 +14,11 @@ enum Config {
         microsoftClientID.isEmpty ? WebLogin.clientID : microsoftClientID
     }
 
+    /// Your OxideMC friends service (friends-service/README.md shows how to
+    /// put it on Cloudflare for free), like
+    /// "https://oxidemc-friends.yourname.workers.dev". Empty: Xbox friends only.
+    static let friendsServiceURL = ""
+
     /// Google AdMob. Release builds show your real ads; Debug builds show
     /// Google's test ads so testing never counts as invalid clicks.
     static let adMobAppID = "ca-app-pub-5008563616917380~9042628254"

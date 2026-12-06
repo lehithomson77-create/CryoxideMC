@@ -82,6 +82,20 @@ struct HomeView: View {
                 GameView(server: server)
             }
         }
+        .onChange(of: engine.joinRequest) { request in
+            guard let request else { return }
+            engine.joinRequest = nil
+            page = nil
+            join(request)
+        }
+        .alert("Invite", isPresented: Binding(get: { engine.pendingInvite != nil && !inChat }, set: { if !$0 { engine.pendingInvite = nil } })) {
+            if let inv = engine.pendingInvite {
+                Button("Join") { engine.joinFriend(name: inv.name, server: inv.server, invite: inv.id) }
+                Button("Not now", role: .cancel) { engine.pendingInvite = nil }
+            }
+        } message: {
+            Text(engine.pendingInvite.map { "\($0.name) invited you to play on \($0.server)." } ?? "")
+        }
         .alert("Can't join", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {

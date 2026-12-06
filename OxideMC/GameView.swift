@@ -364,6 +364,8 @@ struct GameView: View {
     @AppStorage("lookSensitivity") private var sensitivity = 1.0
     @State private var chatOpen = false
     @State private var paused = false
+    @State private var invitingFriends = false
+    @State private var invited: Set<String> = []
     @State private var draft = ""
     @FocusState private var typing: Bool
 
@@ -398,6 +400,7 @@ struct GameView: View {
                 if engine.inventoryOpen { InventoryScreen(engine: engine) }
                 if chatOpen { chatPanel }
                 if paused { pauseMenu }
+                if invitingFriends { invitePanel }
                 if let message = engine.deathMessage { deathScreen(message) }
                 if let edit = engine.signEdit { SignEditor(edit: edit) { engine.setSignText($0) } }
             }
@@ -541,6 +544,38 @@ struct GameView: View {
         }
     }
 
+    /// Friends to invite to this server.
+    private var invitePanel: some View {
+        ZStack {
+            Color.black.opacity(0.6).ignoresSafeArea().onTapGesture { invitingFriends = false }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Invite friends").font(.title2.bold()).foregroundStyle(.white)
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(engine.oxideFriends) { f in
+                            HStack {
+                                Circle().fill(f.online ? Color.green : Color.gray).frame(width: 9, height: 9)
+                                Text(f.name).foregroundStyle(.white)
+                                Spacer()
+                                Button(invited.contains(f.uuid) ? "Invited" : "Invite") {
+                                    engine.invite(f.uuid)
+                                    invited.insert(f.uuid)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(invited.contains(f.uuid))
+                            }
+                        }
+                    }
+                }
+                .frame(width: 300)
+                .frame(maxHeight: 240)
+                menuButton("Done") { invitingFriends = false }
+            }
+            .padding(20)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.12)))
+        }
+    }
+
     private var pauseMenu: some View {
         ZStack {
             Color.black.opacity(0.6).ignoresSafeArea()
@@ -549,6 +584,9 @@ struct GameView: View {
                     Text("Game paused").font(.system(size: 28, weight: .bold)).foregroundStyle(.white).padding(.bottom, 6)
                     menuButton("Back to game", prominent: true) { paused = false }
                     menuButton("Edit controls") { editingLayout = true }
+                    if engine.friendsServiceOn && !activeIsSingleplayer && !engine.oxideFriends.isEmpty {
+                        menuButton("Invite friends") { invitingFriends = true }
+                    }
                     menuButton(activeIsSingleplayer ? "Save and quit" : "Disconnect") { leave() }
                 }
                 if !engine.players.isEmpty {

@@ -28,6 +28,7 @@ mod local;
 pub mod proto;
 mod session;
 mod social;
+mod friends;
 mod skins;
 mod structures;
 mod survival;
@@ -50,6 +51,15 @@ pub enum Event {
     Health { health: f32, food: i32 },
     /// The player died: show the death screen.
     Died { message: String },
+    /// The OxideMC friends list (None: unchanged). `message`: something to
+    /// tell the player; `error`: something went wrong.
+    OxideFriends {
+        friends: Option<Vec<friends::OxideFriend>>,
+        requests: Option<Vec<friends::FriendRequest>>,
+        invites: Option<Vec<friends::Invite>>,
+        message: Option<String>,
+        error: Option<String>,
+    },
     /// How changing the player's skin went.
     SkinResult { ok: bool, message: String },
     /// Write on the sign just placed (or tapped).
@@ -140,6 +150,36 @@ enum Command {
     },
     /// Back to the default skin.
     ResetSkin,
+    /// The OxideMC friends service's address (empty: off).
+    SetFriendsService {
+        url: String,
+    },
+    /// Whether friends can see (and join) the server the player is on.
+    FriendsShare {
+        share: bool,
+    },
+    RefreshOxideFriends,
+    /// Ask someone (by Minecraft name) to be friends.
+    OxideFriendRequest {
+        name: String,
+    },
+    OxideFriendAccept {
+        uuid: String,
+    },
+    OxideFriendDecline {
+        uuid: String,
+    },
+    OxideFriendRemove {
+        uuid: String,
+    },
+    /// Invite a friend to the server the player is on.
+    InviteFriend {
+        uuid: String,
+    },
+    /// Done with an invite (joined or dismissed).
+    ClearInvite {
+        id: String,
+    },
     /// The words for a sign.
     SignText {
         x: i32,
@@ -248,6 +288,7 @@ pub(crate) fn emit(event: Event) {
 }
 
 fn disconnect_current() {
+    friends::set_presence("menu", None);
     local::stop();
     if let Ok(mut c) = CONNECTION.lock() {
         if let Some((_, handle)) = c.take() {
@@ -284,6 +325,7 @@ fn finish_sign_in(result: Result<auth::Account, String>) {
             if let Ok(mut a) = ACCOUNT.lock() {
                 *a = Some(account);
             }
+            friends::signed_in_changed();
             // Signed in: the player owns the game, so fetch its textures.
             assets::ensure(true);
             // Their face, for the launcher.
@@ -314,6 +356,7 @@ fn handle(command: Command) {
             if let Ok(mut a) = ACCOUNT.lock() {
                 *a = None;
             }
+            friends::signed_in_changed();
         }
         Command::Connect {
             host,
@@ -334,6 +377,7 @@ fn handle(command: Command) {
                 },
             };
             let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+            friends::set_presence("server", Some(if port == 25565 { host.clone() } else { format!("{host}:{port}") }));
             thread::spawn(move || {
                 session::run(host, port, profile, |h| {
                     if let Ok(mut c) = CONNECTION.lock() {
@@ -343,6 +387,7 @@ fn handle(command: Command) {
                 if let Ok(mut c) = CONNECTION.lock() {
                     if matches!(&*c, Some((g, _)) if *g == generation) {
                         *c = None;
+                        friends::set_presence("menu", None);
                     }
                 }
             });
@@ -375,6 +420,7 @@ fn handle(command: Command) {
                     s.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))
                 })
             });
+            friends::set_presence("singleplayer", None);
             thread::spawn(move || local::start(name, seed, survival));
         }
         Command::RefreshFriends => {
@@ -418,6 +464,15 @@ fn handle(command: Command) {
             }
         }
         Command::SignText { x, y, z, lines } => local::sign_text(x, y, z, lines),
+        Command::SetFriendsService { url } => friends::configure(url),
+        Command::FriendsShare { share } => friends::set_share(share),
+        Command::RefreshOxideFriends => friends::act("/state", serde_json::json!({})),
+        Command::OxideFriendRequest { name } => friends::act("/friends/request", serde_json::json!({ "name": name })),
+        Command::OxideFriendAccept { uuid } => friends::act("/friends/accept", serde_json::json!({ "uuid": uuid })),
+        Command::OxideFriendDecline { uuid } => friends::act("/friends/decline", serde_json::json!({ "uuid": uuid })),
+        Command::OxideFriendRemove { uuid } => friends::act("/friends/remove", serde_json::json!({ "uuid": uuid })),
+        Command::InviteFriend { uuid } => friends::invite(uuid),
+        Command::ClearInvite { id } => friends::act("/invites/clear", serde_json::json!({ "id": id })),
         Command::UploadSkin { png, slim } => {
             let token = ACCOUNT.lock().ok().and_then(|a| a.as_ref().map(|a| a.access_token.clone())).unwrap_or_default();
             thread::spawn(move || {
