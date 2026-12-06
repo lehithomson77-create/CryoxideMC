@@ -103,6 +103,7 @@ pub fn size_of(name: &str) -> (f64, f64) {
             (0.4, 0.4)
         }
         "falling_block" | "tnt" => (0.98, 0.98),
+        "end_crystal" => (2.0, 2.0),
         "minecart" | "chest_minecart" | "hopper_minecart" | "tnt_minecart" | "furnace_minecart" => (0.98, 0.7),
         n if n.ends_with("_boat") || n.ends_with("_raft") => (1.375, 0.5625),
         n if n.ends_with("display") || n == "marker" || n == "interaction" || n == "area_effect_cloud" => (0.0, 0.0),
@@ -133,6 +134,9 @@ fn colour_of(name: &str) -> ([u8; 3], [u8; 3]) {
         "wolf" => ([215, 210, 205], [215, 210, 205]),
         "fox" => ([220, 120, 40], [230, 140, 60]),
         "item" => ([230, 200, 60], [230, 200, 60]),
+        "end_crystal" => ([220, 120, 230], [250, 200, 255]),
+        "ender_dragon" => ([25, 20, 30], [60, 20, 70]),
+        "small_fireball" => ([250, 140, 30], [250, 160, 40]),
         "experience_orb" => ([140, 230, 60], [140, 230, 60]),
         "slime" => ([90, 190, 80], [90, 190, 80]),
         "magma_cube" => ([120, 40, 20], [200, 90, 20]),

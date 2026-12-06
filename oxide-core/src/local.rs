@@ -642,6 +642,7 @@ impl LocalWorld {
             p.vy = 0.0;
             p.vz = 0.0;
             p.prev = (x, y, z);
+            p.placed = true;
         }
         if let Ok(mut h) = self.health.lock() {
             *h = 20.0;
@@ -3670,6 +3671,13 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
     crate::begin_game(game.clone());
     if let Ok(mut l) = LOCAL.lock() {
         *l = Some((world.clone(), game.clone()));
+    }
+    // Saved in the End with the dragon still there: it's back.
+    if here == Dim::End && !world.dragon_dead.load(Ordering::SeqCst) {
+        world.spawn_mob(&game, "ender_dragon", 0.5, 90.0, 0.5);
+        for (x, z, _, h, _) in crate::world::gen::features::end_spikes() {
+            world.spawn_mob(&game, "end_crystal", x as f64 + 0.5, (h + 1) as f64, z as f64 + 0.5);
+        }
     }
     let mode = if survival { "survival" } else { "creative" };
     emit(Event::Joined { server: format!("{safe} ({mode})"), version: crate::proto::ids::GAME_VERSION.into() });
