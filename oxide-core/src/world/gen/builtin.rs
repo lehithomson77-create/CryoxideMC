@@ -315,6 +315,323 @@ pub fn mineshaft(x: i32, y: i32, z: i32, r: &mut Xoroshiro) -> Vec<Piece> {
     pieces
 }
 
+
+/// Buried treasure: one chest a few blocks under the sand.
+pub fn buried_treasure() -> Arc<Template> {
+    let mut b = Builder::new([1, 1, 1]);
+    b.chest(0, 0, 0, "chest[facing=north]", "buried_treasure");
+    b.done()
+}
+
+fn brick(r: &mut Xoroshiro) -> &'static str {
+    let f = r.next_float();
+    if f < 0.2 {
+        "mossy_stone_bricks"
+    } else if f < 0.35 {
+        "cracked_stone_bricks"
+    } else {
+        "stone_bricks"
+    }
+}
+
+/// A stone brick room or corridor shell along +z: floor, walls, ceiling,
+/// hollow inside, open at both ends.
+fn hall(b: &mut Builder, w: i32, h: i32, len: i32, r: &mut Xoroshiro) {
+    for z in 0..len {
+        for x in 0..w {
+            for y in 0..h {
+                let edge = x == 0 || x == w - 1 || y == 0 || y == h - 1;
+                if edge {
+                    let s = brick(r);
+                    b.set(x, y, z, s);
+                } else {
+                    b.set(x, y, z, "air");
+                }
+            }
+        }
+    }
+}
+
+/// A stronghold: stone brick corridors running out from a spiral stair,
+/// with rooms along the way (a library, a fountain, prison cells,
+/// crossings) and, at the far end of one branch, the portal room with its
+/// twelve frames, lava pool and silverfish spawner.
+pub fn stronghold(x: i32, y: i32, z: i32, r: &mut Xoroshiro) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let dirs = [(0, 1), (-1, 0), (0, -1), (1, 0)];
+    let put = |pieces: &mut Vec<Piece>, t: Arc<Template>, (cx, cy, cz): (i32, i32, i32), dir: u8, w: i32| {
+        // Templates run along +z, centred across on x = w / 2.
+        let half = w / 2;
+        let (rot, origin) = match dir {
+            0 => (0u8, [cx - half, cy, cz]),
+            1 => (1u8, [cx, cy, cz - half]),
+            2 => (2u8, [cx + half, cy, cz]),
+            _ => (3u8, [cx, cy, cz + half]),
+        };
+        pieces.push(Piece { template: t, origin, rot, terrain: false, fill: false });
+    };
+    // The starting stair room.
+    let mut start = Builder::new([7, 9, 7]);
+    hall(&mut start, 7, 9, 7, r);
+    for i in 0..7 {
+        let (sx, sz) = [(1, 1), (2, 1), (3, 1), (5, 2), (5, 4), (4, 5), (2, 5)][i];
+        start.set(sx, 1 + i as i32, sz, "stone_brick_slab[type=bottom]");
+    }
+    pieces.push(Piece { template: start.done(), origin: [x - 3, y, z - 3], rot: 0, terrain: false, fill: false });
+    let mut ends: Vec<((i32, i32, i32), u8, u32)> = (0..4u8).map(|d| ((x + dirs[d as usize].0 * 4, y, z + dirs[d as usize].1 * 4), d, 0)).collect();
+    let mut boxes: Vec<(i32, i32, i32, i32)> = vec![(x - 3, z - 3, x + 3, z + 3)];
+    let mut library = false;
+    let mut portal = false;
+    let mut steps = 0;
+    while !ends.is_empty() && steps < 60 {
+        steps += 1;
+        // Deepest branch first, so the portal room ends up far away.
+        ends.sort_by_key(|e| e.2);
+        let (at, dir, depth) = ends.pop().unwrap();
+        let (dx, dz) = dirs[dir as usize];
+        let last = depth >= 5 || (!portal && ends.is_empty());
+        let choice = if last && !portal { 9 } else { r.next_int_bound(9) };
+        // What goes here: (template, length, width).
+        let (t, len, w): (Arc<Template>, i32, i32) = match choice {
+            9 => {
+                portal = true;
+                let mut b = Builder::new([11, 8, 16]);
+                hall(&mut b, 11, 8, 16, r);
+                b.fill([3, 1, 7], [7, 1, 11], "lava");
+                b.fill([2, 1, 6], [8, 1, 6], "stone_bricks");
+                b.fill([2, 1, 12], [8, 1, 12], "stone_bricks");
+                b.fill([2, 1, 6], [2, 1, 12], "stone_bricks");
+                b.fill([8, 1, 6], [8, 1, 12], "stone_bricks");
+                // The frames round the pool, facing in.
+                let eye = |r: &mut Xoroshiro| r.next_float() < 0.1;
+                for x in 4..=6 {
+                    let e = eye(r);
+                    b.set(x, 2, 6, if e { "end_portal_frame[facing=south,eye=true]" } else { "end_portal_frame[facing=south,eye=false]" });
+                    let e = eye(r);
+                    b.set(x, 2, 12, if e { "end_portal_frame[facing=north,eye=true]" } else { "end_portal_frame[facing=north,eye=false]" });
+                }
+                for z in 8..=10 {
+                    let e = eye(r);
+                    b.set(2, 2, z, if e { "end_portal_frame[facing=east,eye=true]" } else { "end_portal_frame[facing=east,eye=false]" });
+                    let e = eye(r);
+                    b.set(8, 2, z, if e { "end_portal_frame[facing=west,eye=true]" } else { "end_portal_frame[facing=west,eye=false]" });
+                }
+                // Steps up to it, and the spawner on them.
+                b.fill([4, 1, 2], [6, 1, 4], "stone_brick_stairs[facing=south]");
+                b.set(5, 2, 4, "spawner");
+                b.set(1, 3, 1, "wall_torch[facing=east]");
+                b.set(9, 3, 1, "wall_torch[facing=west]");
+                (b.done(), 16, 11)
+            }
+            0 if !library => {
+                library = true;
+                let mut b = Builder::new([14, 7, 15]);
+                hall(&mut b, 14, 7, 15, r);
+                for z in [2, 5, 9, 12] {
+                    b.fill([1, 1, z], [4, 4, z], "bookshelf");
+                    b.fill([9, 1, z], [12, 4, z], "bookshelf");
+                }
+                b.fill([5, 5, 1], [8, 5, 13], "cobweb");
+                b.chest(6, 1, 13, "chest[facing=north]", "stronghold_library");
+                b.set(7, 3, 13, "wall_torch[facing=north]");
+                (b.done(), 15, 14)
+            }
+            1 => {
+                // A fountain room.
+                let mut b = Builder::new([11, 7, 11]);
+                hall(&mut b, 11, 7, 11, r);
+                b.fill([4, 1, 4], [6, 1, 6], "stone_bricks");
+                b.set(5, 1, 5, "water");
+                b.fill([5, 2, 5], [5, 4, 5], "stone_bricks");
+                b.set(5, 5, 5, "water");
+                (b.done(), 11, 11)
+            }
+            2 => {
+                // Prison cells behind iron bars.
+                let mut b = Builder::new([9, 5, 11]);
+                hall(&mut b, 9, 5, 11, r);
+                for z in [2, 5, 8] {
+                    b.fill([1, 1, z], [2, 3, z], "iron_bars[east=true,west=true]");
+                    b.fill([6, 1, z], [7, 3, z], "iron_bars[east=true,west=true]");
+                }
+                b.fill([3, 1, 1], [3, 3, 9], "iron_bars[north=true,south=true]");
+                b.fill([5, 1, 1], [5, 3, 9], "iron_bars[north=true,south=true]");
+                b.fill([3, 1, 4], [3, 2, 4], "air");
+                b.fill([5, 1, 7], [5, 2, 7], "air");
+                (b.done(), 11, 9)
+            }
+            3 => {
+                // A storeroom with a chest.
+                let mut b = Builder::new([7, 5, 7]);
+                hall(&mut b, 7, 5, 7, r);
+                b.chest(1, 1, 5, "chest[facing=east]", "stronghold_corridor");
+                b.set(5, 2, 5, "wall_torch[facing=west]");
+                (b.done(), 7, 7)
+            }
+            _ => {
+                // A corridor, with doors at either end.
+                let len = 5 + r.next_int_bound(4) * 2;
+                let mut b = Builder::new([5, 5, len]);
+                hall(&mut b, 5, 5, len, r);
+                if r.next_float() < 0.5 {
+                    b.fill([1, 1, 0], [3, 3, 0], "stone_bricks");
+                    b.set(2, 1, 0, "oak_door[facing=south,half=lower]");
+                    b.set(2, 2, 0, "oak_door[facing=south,half=upper]");
+                }
+                if r.next_float() < 0.3 {
+                    b.set(1, 2, len / 2, "wall_torch[facing=east]");
+                }
+                (b.done(), len, 5)
+            }
+        };
+        let (cx, cy, cz) = at;
+        let (ex, ez) = (cx + dx * (len - 1), cz + dz * (len - 1));
+        let half = w / 2;
+        let (sx, sz) = (dz.abs() * half, dx.abs() * half);
+        let bb = (cx.min(ex) - sx, cz.min(ez) - sz, cx.max(ex) + sx, cz.max(ez) + sz);
+        if boxes.iter().any(|o| bb.0 <= o.2 && bb.2 >= o.0 && bb.1 <= o.3 && bb.3 >= o.1) {
+            if choice == 9 {
+                portal = false;
+            }
+            continue;
+        }
+        boxes.push(bb);
+        put(&mut pieces, t, (cx, cy - 1, cz), dir, w);
+        if choice == 9 {
+            continue;
+        }
+        // Onward, and sometimes off to the sides.
+        ends.push(((ex + dx, cy, ez + dz), dir, depth + 1));
+        if r.next_float() < 0.4 {
+            let turn = (dir + 1) % 4;
+            let (tx, tz) = dirs[turn as usize];
+            ends.push(((cx + dx * (len / 2) + tx * (half + 1), cy, cz + dz * (len / 2) + tz * (half + 1)), turn, depth + 1));
+        }
+        if r.next_float() < 0.4 {
+            let turn = (dir + 3) % 4;
+            let (tx, tz) = dirs[turn as usize];
+            ends.push(((cx + dx * (len / 2) + tx * (half + 1), cy, cz + dz * (len / 2) + tz * (half + 1)), turn, depth + 1));
+        }
+    }
+    pieces
+}
+
+/// An ocean monument: a prismarine temple on the sea floor, filled with
+/// water, with wings, pillars, sea lanterns and a gold core in the middle.
+pub fn ocean_monument() -> Arc<Template> {
+    let (w, h) = (58, 23);
+    let mut b = Builder::new([w, h, w]);
+    let m = w / 2;
+    // The base and the outer wall.
+    b.fill([0, 0, 0], [w - 1, 0, w - 1], "prismarine_bricks");
+    b.walls([0, 1, 0], [w - 1, 8, w - 1], "prismarine");
+    b.fill([1, 1, 1], [w - 2, 8, w - 2], "water");
+    for (x, z) in [(6, 6), (w - 7, 6), (6, w - 7), (w - 7, w - 7)] {
+        b.fill([x - 2, 1, z - 2], [x + 2, 12, z + 2], "prismarine_bricks");
+        b.fill([x - 1, 13, z - 1], [x + 1, 13, z + 1], "dark_prismarine");
+        b.set(x, 14, z, "sea_lantern");
+    }
+    // The roof of the lower floor, and windows.
+    b.fill([1, 9, 1], [w - 2, 9, w - 2], "prismarine_bricks");
+    for i in (4..w - 4).step_by(6) {
+        b.fill([i, 3, 0], [i + 1, 5, 0], "water");
+        b.fill([i, 3, w - 1], [i + 1, 5, w - 1], "water");
+        b.fill([0, 3, i], [0, 5, i + 1], "water");
+        b.fill([w - 1, 3, i], [w - 1, 5, i + 1], "water");
+        b.set(i, 9, m, "sea_lantern");
+        b.set(m, 9, i, "sea_lantern");
+    }
+    // The entrance, front middle.
+    b.fill([m - 3, 1, 0], [m + 3, 6, 0], "water");
+    // The central tower, stepping in.
+    for (k, y) in (10..h).enumerate() {
+        let r = 16 - k as i32 * 1;
+        if r < 3 {
+            break;
+        }
+        b.walls([m - r, y, m - r], [m + r, y, m + r], if k % 3 == 2 { "dark_prismarine" } else { "prismarine_bricks" });
+        b.fill([m - r + 1, y, m - r + 1], [m + r - 1, y, m + r - 1], "water");
+    }
+    // The treasure: eight gold blocks wrapped in dark prismarine.
+    b.fill([m - 3, 10, m - 3], [m + 2, 15, m + 2], "dark_prismarine");
+    b.fill([m - 2, 11, m - 2], [m + 1, 14, m + 1], "water");
+    b.fill([m - 1, 12, m - 1], [m, 13, m], "gold_block");
+    // Sponges in a side room.
+    b.fill([8, 1, m - 3], [12, 4, m + 3], "prismarine");
+    b.fill([9, 1, m - 2], [11, 3, m + 2], "wet_sponge");
+    b.fill([12, 1, m - 1], [12, 3, m + 1], "water");
+    b.done()
+}
+
+/// A woodland mansion: two dark oak storeys on a cobblestone base, with
+/// rooms off a central hall, glass windows and a stepped roof; chests in
+/// the corner rooms.
+pub fn woodland_mansion(r: &mut Xoroshiro) -> Arc<Template> {
+    let (w, d) = (31, 25);
+    let mut b = Builder::new([w, 20, d]);
+    b.fill([0, 0, 0], [w - 1, 1, d - 1], "cobblestone");
+    for floor in 0..2 {
+        let y0 = 2 + floor * 6;
+        b.walls([0, y0, 0], [w - 1, y0 + 5, d - 1], "dark_oak_planks");
+        b.fill([1, y0, 1], [w - 2, y0 + 4, d - 2], "air");
+        b.fill([1, y0 + 5, 1], [w - 2, y0 + 5, d - 2], if floor == 0 { "birch_planks" } else { "dark_oak_planks" });
+        // Logs at the corners and every few blocks.
+        for x in (0..w).step_by(6) {
+            b.fill([x, y0, 0], [x, y0 + 5, 0], "dark_oak_log[axis=y]");
+            b.fill([x, y0, d - 1], [x, y0 + 5, d - 1], "dark_oak_log[axis=y]");
+        }
+        for z in (0..d).step_by(6) {
+            b.fill([0, y0, z], [0, y0 + 5, z], "dark_oak_log[axis=y]");
+            b.fill([w - 1, y0, z], [w - 1, y0 + 5, z], "dark_oak_log[axis=y]");
+        }
+        // Windows.
+        for x in (3..w - 2).step_by(6) {
+            b.fill([x, y0 + 1, 0], [x + 1, y0 + 3, 0], "glass_pane[east=true,west=true]");
+            b.fill([x, y0 + 1, d - 1], [x + 1, y0 + 3, d - 1], "glass_pane[east=true,west=true]");
+        }
+        for z in (3..d - 2).step_by(6) {
+            b.fill([0, y0 + 1, z], [0, y0 + 3, z + 1], "glass_pane[north=true,south=true]");
+            b.fill([w - 1, y0 + 1, z], [w - 1, y0 + 3, z + 1], "glass_pane[north=true,south=true]");
+        }
+        // A hall down the middle, rooms either side.
+        b.fill([1, y0, 9], [w - 2, y0 + 4, 9], "dark_oak_planks");
+        b.fill([1, y0, 15], [w - 2, y0 + 4, 15], "dark_oak_planks");
+        for x in (5..w - 2).step_by(8) {
+            b.fill([x, y0, 1], [x, y0 + 4, 8], "dark_oak_planks");
+            b.fill([x, y0, 16], [x, y0 + 4, d - 2], "dark_oak_planks");
+            b.fill([x - 2, y0, 9], [x - 2, y0 + 1, 9], "air");
+            b.fill([x - 2, y0, 15], [x - 2, y0 + 1, 15], "air");
+        }
+        // Carpet down the hall.
+        let colour = if floor == 0 { "red_carpet" } else { "white_carpet" };
+        b.fill([2, y0, 11], [w - 3, y0, 13], colour);
+    }
+    // The way in and stairs up.
+    b.fill([m_door(w), 2, 0], [m_door(w) + 1, 4, 0], "air");
+    for i in 0..6 {
+        b.set(3 + i, 2 + i, 12, "dark_oak_stairs[facing=east]");
+        b.fill([3 + i, 7, 11], [3 + i, 7, 13], "air");
+    }
+    // Chests in the corner rooms.
+    for (x, z) in [(2, 2), (w - 3, 2), (2, d - 3), (w - 3, d - 3)] {
+        if r.next_float() < 0.7 {
+            b.chest(x, 8, z, "chest[facing=south]", "woodland_mansion");
+        }
+    }
+    // The roof, stepping in.
+    for k in 0..6 {
+        let y = 14 + k;
+        b.walls([k, y, k], [w - 1 - k, y, d - 1 - k], "dark_oak_planks");
+        b.fill([k + 1, y, k + 1], [w - 2 - k, y, d - 2 - k], "air");
+    }
+    b.fill([6, 19, 6], [w - 7, 19, d - 7], "dark_oak_planks");
+    b.done()
+}
+
+fn m_door(w: i32) -> i32 {
+    w / 2 - 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,6 +643,11 @@ mod tests {
         let mut r = Xoroshiro::from_seed(5);
         assert!(jungle_temple(&mut r).blocks.len() > 300);
         assert!(swamp_hut().0.blocks.len() > 50);
+        assert!(buried_treasure().loot.len() == 1);
+        let sh = stronghold(0, 20, 0, &mut r);
+        assert!(sh.len() >= 3);
+        assert!(ocean_monument().blocks.len() > 5000);
+        assert!(woodland_mansion(&mut r).blocks.len() > 3000);
         let m = mineshaft(0, 20, 0, &mut r);
         assert!(m.len() >= 2);
         // No two corridors in the same place.

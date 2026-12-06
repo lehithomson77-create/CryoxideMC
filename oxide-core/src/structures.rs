@@ -98,7 +98,11 @@ enum StartY {
 
 #[derive(Clone, Debug)]
 enum Kind {
-    Jigsaw { start_pool: String, size: u32, max_dist: i32, start_jigsaw: Option<String>, start: StartY },
+    Jigsaw { start_pool: String, size: u32, max_dist: i32, start_jigsaw: Option<String>, start: StartY, aliases: Vec<Value> },
+    Stronghold,
+    Monument,
+    Mansion,
+    BuriedTreasure,
     DesertPyramid,
     JungleTemple,
     SwampHut,
@@ -118,6 +122,8 @@ struct Def {
 
 #[derive(Clone, Debug)]
 struct Set {
+    /// Strongholds: fixed places in rings round the middle of the world.
+    rings: Option<Vec<(i32, i32)>>,
     spacing: i32,
     separation: i32,
     salt: i32,
@@ -164,7 +170,8 @@ impl Structures {
         for path in archive.names_under("data/minecraft/worldgen/structure_set/") {
             let Some(v) = json(&archive, &path) else { continue };
             let p = v.get("placement").cloned().unwrap_or(Value::Null);
-            if short(p.get("type").and_then(|t| t.as_str()).unwrap_or("")) != "random_spread" {
+            let placement = short(p.get("type").and_then(|t| t.as_str()).unwrap_or("")).to_string();
+            if placement != "random_spread" && placement != "concentric_rings" {
                 continue;
             }
             let mut structures = Vec::new();
@@ -188,8 +195,6 @@ impl Structures {
                     _ => {}
                 }
                 let kind = match short(def.get("type").and_then(|t| t.as_str()).unwrap_or("")) {
-                    // Pool aliases (trial chambers) aren't handled yet.
-                    "jigsaw" if def.get("pool_aliases").and_then(|a| a.as_array()).map_or(false, |a| !a.is_empty()) => Kind::Unsupported,
                     "jigsaw" => {
                         let max_dist = match def.get("max_distance_from_center") {
                             Some(Value::Number(n)) => n.as_f64().unwrap_or(80.0) as i32,
@@ -217,6 +222,7 @@ impl Structures {
                         };
                         let start = if def.get("project_start_to_heightmap").is_some() { StartY::Ground(lo) } else { StartY::Absolute(lo, hi.max(lo)) };
                         Kind::Jigsaw {
+                            aliases: def.get("pool_aliases").and_then(|a| a.as_array()).cloned().unwrap_or_default(),
                             start,
                             start_pool: def.get("start_pool").and_then(|s| s.as_str()).unwrap_or("").to_string(),
                             size: def.get("size").and_then(|s| s.as_f64()).unwrap_or(6.0) as u32,
@@ -225,6 +231,19 @@ impl Structures {
                         }
                     }
                     "igloo" => Kind::Igloo,
+                    "stronghold" => {
+                        reach = reach.max(8);
+                        Kind::Stronghold
+                    }
+                    "ocean_monument" => {
+                        reach = reach.max(4);
+                        Kind::Monument
+                    }
+                    "woodland_mansion" => {
+                        reach = reach.max(3);
+                        Kind::Mansion
+                    }
+                    "buried_treasure" => Kind::BuriedTreasure,
                     "desert_pyramid" => Kind::DesertPyramid,
                     "jungle_temple" => Kind::JungleTemple,
                     "swamp_hut" => Kind::SwampHut,
@@ -242,7 +261,12 @@ impl Structures {
             if structures.iter().all(|(d, _)| matches!(d.kind, Kind::Unsupported)) {
                 continue;
             }
+            let rings = (placement == "concentric_rings").then(|| {
+                let count = p.get("count").and_then(|x| x.as_f64()).unwrap_or(128.0) as usize;
+                rings(seed as i64, count)
+            });
             sets.push(Set {
+                rings,
                 spacing: p.get("spacing").and_then(|x| x.as_f64()).unwrap_or(32.0) as i32,
                 separation: p.get("separation").and_then(|x| x.as_f64()).unwrap_or(8.0) as i32,
                 salt: p.get("salt").and_then(|x| x.as_f64()).unwrap_or(0.0) as i32,
@@ -371,8 +395,10 @@ impl Structures {
             };
             let single = |t: Option<Arc<Template>>, y: i32| place(t, y, false);
             pieces = match &def.kind {
-                Kind::Jigsaw { start_pool, size, max_dist, start_jigsaw, start } => {
-                    let lib = Lib { s: self, g, heights: RefCell::new(HashMap::new()) };
+                Kind::Jigsaw { start_pool, size, max_dist, start_jigsaw, start, aliases } => {
+                    let mut bound = HashMap::new();
+                    bind_aliases(aliases, &mut r, &mut bound);
+                    let lib = Lib { s: self, g, heights: RefCell::new(HashMap::new()), aliases: bound };
                     let y = match *start {
                         StartY::Ground(0) => None,
                         StartY::Ground(off) => Some(ground + off),
@@ -394,6 +420,13 @@ impl Structures {
                     crate::world::gen::builtin::mineshaft(bx, y, bz, &mut r)
                 }
                 Kind::Igloo => place(self.template("igloo/top"), ground - 1, true),
+                Kind::Stronghold => {
+                    let y = (5 + r.next_int_bound(30)).min(ground - 20);
+                    crate::world::gen::builtin::stronghold(bx, y, bz, &mut r)
+                }
+                Kind::Monument => place(Some(crate::world::gen::builtin::ocean_monument()), (ground - 1).min(g.sea_level - 24), false),
+                Kind::Mansion => place(Some(crate::world::gen::builtin::woodland_mansion(&mut r)), ground - 1, true),
+                Kind::BuriedTreasure => place(Some(crate::world::gen::builtin::buried_treasure()), ground - 4, false),
                 Kind::Shipwreck { beached } => {
                     let t = self.pick_template("shipwreck", &|_| true, &mut r);
                     let sink = if *beached { 2 } else { 1 + r.next_int_bound(3) };
@@ -431,11 +464,15 @@ struct Lib<'a> {
     s: &'a Structures,
     g: &'a Generator,
     heights: RefCell<HashMap<(i32, i32), i32>>,
+    aliases: HashMap<String, String>,
 }
 
 impl<'a> Library for Lib<'a> {
     fn pool(&self, id: &str) -> Option<Arc<Pool>> {
-        self.s.pool(id)
+        match self.aliases.get(short(id)) {
+            Some(real) => self.s.pool(real),
+            None => self.s.pool(id),
+        }
     }
 
     fn template(&self, id: &str) -> Option<Arc<Template>> {
@@ -454,10 +491,82 @@ impl<'a> Library for Lib<'a> {
     }
 }
 
+/// Where strongholds go: rings round the middle of the world, more in each
+/// ring going out (3, 6, 10, 15, 21, 28, 36, then the rest), each ring
+/// 3072 blocks further than the last.
+pub fn rings(seed: i64, count: usize) -> Vec<(i32, i32)> {
+    let mut r = crate::world::gen::rand::JavaRandom::new(seed);
+    let per_ring = [3usize, 6, 10, 15, 21, 28, 36];
+    let mut out = Vec::new();
+    let mut ring = 0;
+    while out.len() < count {
+        let n = per_ring.get(ring).copied().unwrap_or(count - out.len()).min(count - out.len());
+        let start = r.next_double() * std::f64::consts::TAU;
+        for i in 0..n {
+            let angle = start + i as f64 * std::f64::consts::TAU / n as f64 + (r.next_double() - 0.5) * 0.3;
+            let dist = 2048.0 + 3072.0 * ring as f64 + (r.next_double() - 0.5) * 1536.0;
+            out.push(((angle.cos() * dist / 16.0).round() as i32, (angle.sin() * dist / 16.0).round() as i32));
+        }
+        ring += 1;
+    }
+    out
+}
+
+/// Picks what each pool alias stands for this time (trial chambers).
+fn bind_aliases(list: &[Value], r: &mut Xoroshiro, out: &mut HashMap<String, String>) {
+    let weighted = |items: &[Value], r: &mut Xoroshiro| -> Option<Value> {
+        let w = |v: &Value| v.get("weight").and_then(|x| x.as_i64()).unwrap_or(1).max(1) as i32;
+        let total: i32 = items.iter().map(w).sum();
+        if total <= 0 {
+            return None;
+        }
+        let mut pick = r.next_int_bound(total);
+        items.iter().find(|v| {
+            pick -= w(v);
+            pick < 0
+        }).and_then(|v| v.get("data").cloned())
+    };
+    for a in list {
+        match short(a.get("type").and_then(|t| t.as_str()).unwrap_or("")) {
+            "direct" => {
+                if let (Some(k), Some(t)) = (a.get("alias").and_then(|x| x.as_str()), a.get("target").and_then(|x| x.as_str())) {
+                    out.insert(short(k).to_string(), short(t).to_string());
+                }
+            }
+            "random" => {
+                let targets = a.get("targets").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+                if let (Some(k), Some(Value::String(t))) = (a.get("alias").and_then(|x| x.as_str()), weighted(&targets, r)) {
+                    out.insert(short(k).to_string(), short(&t).to_string());
+                }
+            }
+            "random_group" => {
+                let groups = a.get("groups").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+                if let Some(Value::Array(inner)) = weighted(&groups, r) {
+                    bind_aliases(&inner, r, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl StructureSource for Structures {
     fn pieces_for(&self, g: &Generator, cx: i32, cz: i32) -> Vec<Piece> {
         let mut out = Vec::new();
+        let chunk = crate::world::gen::structure::Bounds { min: [cx * 16, i32::MIN / 2, cz * 16], max: [cx * 16 + 15, i32::MAX / 2, cz * 16 + 15] };
         for (si, set) in self.sets.iter().enumerate() {
+            if let Some(rings) = &set.rings {
+                for &(px, pz) in rings {
+                    if (px - cx).abs() <= set.reach && (pz - cz).abs() <= set.reach {
+                        for p in self.start(g, si, px, pz).iter() {
+                            if p.bounds().intersects(&chunk) {
+                                out.push(p.clone());
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let s = set.spacing.max(1);
             let reach = set.reach;
             for rx in (cx - reach).div_euclid(s)..=(cx + reach).div_euclid(s) {
@@ -469,7 +578,6 @@ impl StructureSource for Structures {
                     if !frequency_keeps(self.seed, set.salt, px, pz, set.frequency) {
                         continue;
                     }
-                    let chunk = crate::world::gen::structure::Bounds { min: [cx * 16, i32::MIN / 2, cz * 16], max: [cx * 16 + 15, i32::MAX / 2, cz * 16 + 15] };
                     for p in self.start(g, si, px, pz).iter() {
                         if p.bounds().intersects(&chunk) {
                             out.push(p.clone());
