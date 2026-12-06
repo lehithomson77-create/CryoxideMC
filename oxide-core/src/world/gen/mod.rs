@@ -6,4 +6,5 @@ pub mod density;
 pub mod features;
 pub mod noise;
 pub mod rand;
+pub mod structure;
 pub mod surface;

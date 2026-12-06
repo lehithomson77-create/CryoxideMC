@@ -204,6 +204,9 @@ pub enum Feature {
     Disk { state: StateP, radius: IntP, half_height: i32, targets: Vec<usize> },
     Column { layers: Vec<(IntP, StateP)> },
     FreezeTop,
+    DesertWell,
+    /// One of these saved pieces (fossils), turned at random.
+    Templates(Vec<Arc<super::structure::Template>>),
     Nothing,
 }
 
@@ -431,7 +434,57 @@ fn place_feature(f: &Feature, a: &mut dyn Area, r: &mut Xoroshiro, (x, y, z): (i
                 }
             }
         }
+        Feature::DesertWell => desert_well(a, x, y, z),
+        Feature::Templates(list) => {
+            if list.is_empty() {
+                return;
+            }
+            let t = &list[r.next_int_bound(list.len() as i32) as usize];
+            let rot = r.next_int_bound(4) as u8;
+            for (p, state) in &t.blocks {
+                if *state == 0 {
+                    continue;
+                }
+                let w = super::structure::rotate_pos(*p, rot);
+                a.set(x + w[0], y + w[1], z + w[2], super::structure::rotate_state(*state, rot));
+            }
+        }
         Feature::Nothing => {}
+    }
+}
+
+/// A small sandstone well, as found in deserts.
+fn desert_well(a: &mut dyn Area, x: i32, y: i32, z: i32) {
+    // Must stand on sand.
+    let Some(below) = a.get(x, y - 1, z) else { return };
+    if a.special("sandstone") == 0 || !a.is_soil(below) {
+        return;
+    }
+    let (stone, slab, water) = (a.special("sandstone"), a.special("sandstone_slab"), a.special("water"));
+    for dx in -2..=2 {
+        for dz in -2..=2 {
+            a.set(x + dx, y - 1, z + dz, stone);
+            let edge = dx.abs() == 2 || dz.abs() == 2;
+            let center = dx.abs() + dz.abs() <= 1;
+            a.set(x + dx, y, z + dz, if center { water } else { stone });
+            if edge {
+                a.set(x + dx, y + 1, z + dz, slab);
+            } else {
+                a.set(x + dx, y + 1, z + dz, 0);
+            }
+            for h in 2..=3 {
+                a.set(x + dx, y + h, z + dz, 0);
+            }
+        }
+    }
+    for (dx, dz) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
+        a.set(x + dx, y + 1, z + dz, stone);
+        a.set(x + dx, y + 2, z + dz, stone);
+    }
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            a.set(x + dx, y + 3, z + dz, if dx == 0 && dz == 0 { stone } else { slab });
+        }
     }
 }
 

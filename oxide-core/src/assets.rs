@@ -201,6 +201,7 @@ fn download(path: &PathBuf) -> Result<(), String> {
 
 // ---------------------------------------------------------------- zip
 
+#[derive(Clone)]
 struct Entry {
     method: u16,
     local: usize,
@@ -213,6 +214,50 @@ struct Entry {
 pub struct Zip<'a> {
     data: &'a [u8],
     entries: HashMap<String, Entry>,
+}
+
+/// A zip that owns its bytes (kept around for reading files later).
+pub struct Archive {
+    data: Vec<u8>,
+    entries: HashMap<String, Entry>,
+}
+
+impl Archive {
+    pub fn new(data: Vec<u8>) -> Result<Archive, String> {
+        let entries = Zip::parse(&data)?.entries;
+        Ok(Archive { data, entries })
+    }
+
+    pub fn zip(&self) -> Zip<'_> {
+        Zip { data: &self.data, entries: self.entries.iter().map(|(k, e)| (k.clone(), e.clone())).collect() }
+    }
+
+    pub fn read(&self, name: &str) -> Option<Vec<u8>> {
+        read_entry(&self.data, self.entries.get(name)?)
+    }
+
+    pub fn names_under(&self, prefix: &str) -> Vec<String> {
+        let mut v: Vec<String> = self.entries.keys().filter(|k| k.starts_with(prefix)).cloned().collect();
+        v.sort();
+        v
+    }
+}
+
+fn read_entry(d: &[u8], e: &Entry) -> Option<Vec<u8>> {
+    if u32_at(d, e.local)? != 0x0403_4b50 {
+        return None;
+    }
+    let start = e.local + 30 + u16_at(d, e.local + 26)? as usize + u16_at(d, e.local + 28)? as usize;
+    let raw = d.get(start..start + e.compressed)?;
+    match e.method {
+        0 => Some(raw.to_vec()),
+        8 => {
+            let mut out = Vec::with_capacity(e.size);
+            flate2::read::DeflateDecoder::new(raw).read_to_end(&mut out).ok()?;
+            Some(out)
+        }
+        _ => None,
+    }
 }
 
 fn u16_at(d: &[u8], at: usize) -> Option<u16> {
@@ -265,6 +310,8 @@ impl<'a> Zip<'a> {
             if name.starts_with(b"assets/minecraft/") || name.starts_with(b"data/minecraft/recipe/") || name.starts_with(b"data/minecraft/tags/item/")
                 || name.starts_with(b"data/minecraft/tags/block/")
                 || name.starts_with(b"data/minecraft/worldgen/")
+                || name.starts_with(b"data/minecraft/tags/worldgen/")
+                || name.starts_with(b"data/minecraft/structure/")
             {
                 if let Ok(name) = std::str::from_utf8(name) {
                     entries.insert(name.to_string(), Entry { method, local, compressed, size });
@@ -276,22 +323,7 @@ impl<'a> Zip<'a> {
     }
 
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
-        let e = self.entries.get(name)?;
-        let d = self.data;
-        if u32_at(d, e.local)? != 0x0403_4b50 {
-            return None;
-        }
-        let start = e.local + 30 + u16_at(d, e.local + 26)? as usize + u16_at(d, e.local + 28)? as usize;
-        let raw = d.get(start..start + e.compressed)?;
-        match e.method {
-            0 => Some(raw.to_vec()),
-            8 => {
-                let mut out = Vec::with_capacity(e.size);
-                flate2::read::DeflateDecoder::new(raw).read_to_end(&mut out).ok()?;
-                Some(out)
-            }
-            _ => None,
-        }
+        read_entry(self.data, self.entries.get(name)?)
     }
 
     pub fn has(&self, name: &str) -> bool {

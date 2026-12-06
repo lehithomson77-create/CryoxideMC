@@ -9,6 +9,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::assets::Zip;
+
 use crate::world::block::state_of;
 use crate::world::blocks::BLOCKS;
 use crate::world::gen::chunk::{BiomeInfo, Generator};
@@ -560,6 +561,21 @@ impl<'z> Loader<'z> {
                     .collect(),
             },
             "freeze_top_layer" => Feature::FreezeTop,
+            "desert_well" => Feature::DesertWell,
+            "fossil" => {
+                let list = c
+                    .get("fossil_structures")
+                    .and_then(|f| f.as_array())
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|id| id.as_str())
+                    .filter_map(|id| self.zip.read(&format!("data/minecraft/structure/{}.nbt", short(id))))
+                    .filter_map(|d| crate::structures::parse_template(&d))
+                    .map(Arc::new)
+                    .collect();
+                Feature::Templates(list)
+            }
             _ => Feature::Nothing,
         })
     }
@@ -702,12 +718,19 @@ pub fn load(zip: &Zip, seed: u64) -> Result<Generator, String> {
         ice: s("ice"),
         snow: s("snow"),
         dirt: s("dirt"),
+        structures: None,
     })
 }
 
 /// Loads the generator from the downloaded game file, if it's there.
 pub fn from_game_files(seed: u64) -> Result<Generator, String> {
     let data = crate::assets::read_jar().ok_or("Sign in once so OxideMC can get the game files.")?;
-    let zip = Zip::parse(&data)?;
-    load(&zip, seed)
+    let archive = crate::assets::Archive::new(data)?;
+    let mut g = load(&archive.zip(), seed)?;
+    // Structures keep the game file open to read building pieces later.
+    let structures = crate::structures::Structures::load(archive, seed);
+    if structures.set_count() > 0 {
+        g.structures = Some(Arc::new(structures));
+    }
+    Ok(g)
 }

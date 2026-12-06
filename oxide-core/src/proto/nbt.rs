@@ -34,6 +34,40 @@ impl Tag {
             _ => None,
         }
     }
+
+    pub fn as_int(&self) -> Option<i32> {
+        match self {
+            Tag::Byte(v) => Some(*v as i32),
+            Tag::Short(v) => Some(*v as i32),
+            Tag::Int(v) => Some(*v),
+            Tag::Long(v) => Some(*v as i32),
+            _ => None,
+        }
+    }
+
+    pub fn as_list(&self) -> &[Tag] {
+        match self {
+            Tag::List(v) => v,
+            _ => &[],
+        }
+    }
+
+    pub fn entries(&self) -> &[(String, Tag)] {
+        match self {
+            Tag::Compound(v) => v,
+            _ => &[],
+        }
+    }
+}
+
+/// Reads a saved NBT file's root: a named compound.
+pub fn read_file(r: &mut Reader) -> WireResult<Tag> {
+    let kind = r.u8()?;
+    if kind == 0 {
+        return Ok(Tag::End);
+    }
+    let _name = read_java_string(r)?;
+    read_payload(r, kind, 0)
 }
 
 const MAX_DEPTH: usize = 512;

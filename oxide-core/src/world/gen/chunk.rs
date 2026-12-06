@@ -22,6 +22,12 @@ pub struct BiomeInfo {
     pub feature_ids: HashSet<String>,
 }
 
+/// Where structure pieces come from (the game's structure sets).
+pub trait StructureSource: Send + Sync {
+    /// Every piece that reaches into chunk (`cx`, `cz`).
+    fn pieces_for(&self, g: &Generator, cx: i32, cz: i32) -> Vec<super::structure::Piece>;
+}
+
 /// Everything needed to build chunks, read from the game's data.
 pub struct Generator {
     pub seed: u64,
@@ -47,6 +53,7 @@ pub struct Generator {
     pub ice: u16,
     pub snow: u16,
     pub dirt: u16,
+    pub structures: Option<Arc<dyn StructureSource>>,
 }
 
 struct ChunkArea<'a> {
@@ -171,7 +178,9 @@ impl<'a> Area for ChunkArea<'a> {
         match name {
             "ice" => self.g.ice,
             "snow" => self.g.snow,
-            _ => self.g.dirt,
+            "water" => self.g.water,
+            "dirt" => self.g.dirt,
+            other => crate::world::block::state_of(other, &[]).unwrap_or(0),
         }
     }
 }
@@ -180,6 +189,26 @@ impl Generator {
     fn climate_at(&self, x: i32, y: i32, z: i32, ctx: &Ctx) -> Target {
         let v: Vec<f64> = self.climate.iter().map(|d| d.eval(x, y, z, ctx)).collect();
         Target::new(v[0], v[1], v[2], v[3], v[4], v[5])
+    }
+
+    /// The ground height (first block above solid ground) at a column,
+    /// worked out from the density alone (for structures beyond this chunk).
+    pub fn surface_height(&self, x: i32, z: i32) -> i32 {
+        let ctx = Ctx::new(None);
+        let top = (self.min_y + self.height - 1).min(256);
+        let mut y = top;
+        while y > self.min_y {
+            if self.final_density.eval(x, y, z, &ctx) > 0.0 {
+                // Back up to the exact top.
+                let mut yy = (y + 7).min(top);
+                while yy > y && self.final_density.eval(x, yy, z, &ctx) <= 0.0 {
+                    yy -= 1;
+                }
+                return yy + 1;
+            }
+            y -= 8;
+        }
+        self.min_y
     }
 
     /// The biome at a block (sampled at quarter resolution, like the game).
@@ -318,7 +347,24 @@ impl Generator {
             }
         }
 
-        // 4. Features, step by step, from every biome in the chunk.
+        // 4. Structures (villages, shipwrecks…) reaching into this chunk.
+        if let Some(src) = &self.structures {
+            let pieces = src.pieces_for(self, cx, cz);
+            if !pieces.is_empty() {
+                let mut ground = [[0i32; 16]; 16];
+                for lx in 0..16 {
+                    for lz in 0..16 {
+                        ground[lz as usize][lx as usize] = area.height(Heightmap::OceanFloor, bx + lx, bz + lz).max(self.sea_level);
+                    }
+                }
+                let mut site = SiteView { area: &mut area, ground };
+                for p in &pieces {
+                    super::structure::place_piece(p, &mut site);
+                }
+            }
+        }
+
+        // 5. Features, step by step, from every biome in the chunk.
         let mut present: Vec<&'static str> = area.biomes.to_vec();
         present.sort();
         present.dedup();
@@ -344,6 +390,30 @@ impl Generator {
             }
         }
         area.sections
+    }
+}
+
+struct SiteView<'a, 'b> {
+    area: &'a mut ChunkArea<'b>,
+    ground: [[i32; 16]; 16],
+}
+
+impl<'a, 'b> super::structure::Site for SiteView<'a, 'b> {
+    fn chunk(&self) -> (i32, i32) {
+        (self.area.cx, self.area.cz)
+    }
+    fn set(&mut self, x: i32, y: i32, z: i32, state: u16) {
+        self.area.set(x, y, z, state);
+    }
+    fn get(&self, x: i32, y: i32, z: i32) -> Option<u16> {
+        self.area.get(x, y, z)
+    }
+    fn surface(&self, x: i32, z: i32) -> i32 {
+        let (lx, lz) = ((x - self.area.cx * 16).clamp(0, 15), (z - self.area.cz * 16).clamp(0, 15));
+        self.ground[lz as usize][lx as usize]
+    }
+    fn filler(&self) -> u16 {
+        self.area.g.dirt
     }
 }
 
@@ -410,6 +480,7 @@ mod tests {
             ice: s("ice"),
             snow: s("snow"),
             dirt: s("dirt"),
+            structures: None,
         };
         let sections = g.generate(0, 0);
         let at = |x: usize, y: i32, z: usize| {
