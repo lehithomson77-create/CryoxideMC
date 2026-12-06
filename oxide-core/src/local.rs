@@ -27,6 +27,7 @@ use crate::world::entity::Entity;
 use crate::world::interact::harvestable;
 use crate::world::model::Dir;
 use crate::world::player::{Input, Player};
+use crate::world::gen::Dim;
 use crate::world::{light, terrain};
 use crate::{emit, survival, Event};
 
@@ -87,15 +88,36 @@ impl Mob {
     fn speed(&self) -> f32 {
         match self.kind {
             "spider" => 0.8,
-            "zombie" => 0.5,
+            "zombie" | "zombified_piglin" | "piglin" => 0.5,
+            "hoglin" | "enderman" => 0.6,
+            "wither_skeleton" => 0.55,
+            "magma_cube" => 0.45,
             "skeleton" | "creeper" => 0.55,
             _ => 0.35,
         }
     }
 }
 
+/// How hard a mob hits.
+fn mob_damage(kind: &str) -> f32 {
+    match kind {
+        "zombie" => 3.0,
+        "zombified_piglin" | "piglin" => 5.0,
+        "hoglin" => 6.0,
+        "magma_cube" => 4.0,
+        "wither_skeleton" => 8.0,
+        "enderman" => 7.0,
+        _ => 2.0,
+    }
+}
+
 fn max_health(kind: &str) -> f32 {
     match kind {
+        "ender_dragon" => 200.0,
+        "end_crystal" => 1.0,
+        "hoglin" | "enderman" => 40.0,
+        "ghast" => 10.0,
+        "piglin" | "magma_cube" => 16.0,
         "chicken" => 4.0,
         "sheep" | "pig" => 8.0,
         "cow" => 10.0,
@@ -121,6 +143,35 @@ impl Container {
     fn new(menu: &'static str) -> Container {
         Container { menu, slots: vec![None; own_size(menu)], burn: 0, burn_total: 0, cook: 0, cook_total: 0 }
     }
+}
+
+/// Something flying: a ghast's or blaze's fireball, or the player's arrow.
+struct Shot {
+    id: i32,
+    pos: [f64; 3],
+    vel: [f64; 3],
+    kind: ShotKind,
+    age: i32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ShotKind {
+    Ghast,
+    Blaze,
+    Arrow,
+}
+
+/// What belongs to one dimension (kept aside while the player is in another).
+#[derive(Default)]
+struct DimData {
+    edits: HashMap<(i32, i32, i32), u16>,
+    containers: HashMap<(i32, i32, i32), Container>,
+    signs: HashMap<(i32, i32, i32), [String; 4]>,
+    banners: HashMap<(i32, i32, i32), Vec<(String, String)>>,
+    loot: HashMap<(i32, i32, i32), String>,
+    gen: Option<Arc<crate::world::gen::chunk::Generator>>,
+    /// Where the player was last in it.
+    pos: Option<(f64, f64, f64)>,
 }
 
 /// Where the shared ender chest is kept.
@@ -253,6 +304,8 @@ struct Dropped {
     body: Player,
     age: u32,
     delay: u32,
+    /// An eye of ender in flight: where it heads, and ticks left.
+    flight: Option<((f64, f64, f64), u32)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -334,6 +387,20 @@ pub struct LocalWorld {
     dice: Mutex<Dice>,
     /// The game's own world generation (None: OxideMC's simple one).
     gen: Mutex<Option<Arc<crate::world::gen::chunk::Generator>>>,
+    /// The dimension the player is in, and the others' things kept aside.
+    dim: Mutex<Dim>,
+    stash: Mutex<HashMap<Dim, DimData>>,
+    /// Nether portals known (dimension, a portal block in each).
+    portals: Mutex<Vec<(Dim, i32, i32, i32)>>,
+    /// Ticks spent standing in a portal, and ticks before another can work.
+    portal_ticks: AtomicI32,
+    portal_wait: AtomicI32,
+    /// The ender dragon has been beaten in this world.
+    dragon_dead: AtomicBool,
+    /// Goes up when the dimension changes (chunks made before are dropped).
+    epoch: AtomicI32,
+    /// Fireballs in flight: (position, velocity, big (a ghast's), ticks).
+    shots: Mutex<Vec<Shot>>,
 }
 
 impl LocalWorld {
@@ -370,35 +437,35 @@ impl LocalWorld {
                 }
             }
         }
-        if let Ok(boxes) = self.containers.lock() {
-            for ((bx, by, bz), c) in boxes.iter() {
-                out.push_str(&format!("box {bx} {by} {bz} {} {} {} {} {}\n", c.menu, c.burn, c.burn_total, c.cook, c.cook_total));
-                for (i, s) in c.slots.iter().enumerate() {
-                    if let Some(s) = s {
-                        out.push_str(&format!("slot {bx} {by} {bz} {i} {} {} {} {}\n", s.item_name(), s.count, s.damage, patterns_text(&s.patterns)));
-                    }
+        let here = self.dim.lock().map(|d| *d).unwrap_or_default();
+        out.push_str(&format!("here {}\n", here.id()));
+        if self.dragon_dead.load(Ordering::SeqCst) {
+            out.push_str("dragon dead\n");
+        }
+        if let Ok(portals) = self.portals.lock() {
+            for (d, x, y, z) in portals.iter() {
+                out.push_str(&format!("portal {} {x} {y} {z}\n", d.id()));
+            }
+        }
+        // This dimension's things, then the others'.
+        out.push_str(&format!("dim {}\n", here.id()));
+        let mine = DimData {
+            edits: self.edits.lock().map(|e| e.clone()).unwrap_or_default(),
+            containers: self.containers.lock().map(|e| e.clone()).unwrap_or_default(),
+            signs: self.signs.lock().map(|e| e.clone()).unwrap_or_default(),
+            banners: self.banners.lock().map(|e| e.clone()).unwrap_or_default(),
+            loot: self.loot.lock().map(|e| e.clone()).unwrap_or_default(),
+            gen: None,
+            pos: None,
+        };
+        write_dim(&mut out, &mine);
+        if let Ok(stash) = self.stash.lock() {
+            for (d, data) in stash.iter() {
+                out.push_str(&format!("dim {}\n", d.id()));
+                if let Some((x, y, z)) = data.pos {
+                    out.push_str(&format!("pos {x} {y} {z}\n"));
                 }
-            }
-        }
-        if let Ok(b) = self.banners.lock() {
-            for ((bx, by, bz), layers) in b.iter() {
-                out.push_str(&format!("banner {bx} {by} {bz} {}\n", patterns_text(layers)));
-            }
-        }
-        if let Ok(loot) = self.loot.lock() {
-            for ((bx, by, bz), table) in loot.iter() {
-                out.push_str(&format!("loot {bx} {by} {bz} {table}\n"));
-            }
-        }
-        if let Ok(signs) = self.signs.lock() {
-            for ((bx, by, bz), lines) in signs.iter() {
-                let text: Vec<String> = lines.iter().map(|l| escape(l)).collect();
-                out.push_str(&format!("sign {bx} {by} {bz} {}\n", text.join("\u{1f}")));
-            }
-        }
-        if let Ok(edits) = self.edits.lock() {
-            for ((bx, by, bz), s) in edits.iter() {
-                out.push_str(&format!("{bx} {by} {bz} {s}\n"));
+                write_dim(&mut out, data);
             }
         }
         let tmp = self.dir.join("world.txt.part");
@@ -552,6 +619,9 @@ impl LocalWorld {
         if !self.dead.swap(false, Ordering::SeqCst) {
             return;
         }
+        if self.here() != Dim::Overworld {
+            self.change_dimension(game, Dim::Overworld);
+        }
         let bed = self.bed.lock().ok().and_then(|b| *b);
         let at_bed = bed.filter(|&(x, y, z)| game.world.lock().ok().and_then(|w| w.block(x, y, z)).map_or(true, |s| name_of(s).ends_with("_bed")));
         if bed.is_some() && at_bed.is_none() {
@@ -652,7 +722,7 @@ impl LocalWorld {
             es.list.insert(id, Entity { id, uuid: id as u128, kind: kind_id("item"), target: pos, pos, prev: pos, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, swing: 0.0, amount: 0.0 });
         }
         if let Ok(mut d) = self.drops.lock() {
-            d.insert(id, Dropped { stack, body, age: 0, delay });
+            d.insert(id, Dropped { stack, body, age: 0, delay, flight: None });
         }
     }
 
@@ -735,6 +805,9 @@ impl LocalWorld {
         self.record(x, y, z, 0);
         self.spill(game, x, y, z);
         self.forget_sign(game, x, y, z);
+        if matches!(name_of(state), "obsidian" | "nether_portal") {
+            self.break_portal(game, x, y, z);
+        }
         if let Some((ox, oy, oz)) = chest_partner(state, x, y, z) {
             let other = game.world.lock().ok().and_then(|w| w.block(ox, oy, oz)).unwrap_or(0);
             if name_of(other) == name_of(state) {
@@ -848,6 +921,45 @@ impl LocalWorld {
                 let (hx, hy, hz) = crate::world::chunk::unpack_block_pos(pos);
                 let target = game.world.lock().ok().and_then(|w| w.block(hx, hy, hz)).unwrap_or(0);
                 let sneaking = game.player.lock().map(|p| p.sneaking).unwrap_or(false);
+                let held = game.held_item().unwrap_or_default();
+                // An eye in a portal frame.
+                if held == "ender_eye" && name_of(target) == "end_portal_frame" {
+                    self.used_block.store(true, Ordering::SeqCst);
+                    if prop(target, "eye") == Some("false") {
+                        self.fill_frame(game, hx, hy, hz, target);
+                    }
+                    return;
+                }
+                // Flint and steel: lights a portal frame, or starts a fire.
+                if held == "flint_and_steel" || held == "fire_charge" {
+                    self.used_block.store(true, Ordering::SeqCst);
+                    let (ox, oy, oz) = match face {
+                        0 => (0, -1, 0),
+                        1 => (0, 1, 0),
+                        2 => (0, 0, -1),
+                        3 => (0, 0, 1),
+                        4 => (-1, 0, 0),
+                        _ => (1, 0, 0),
+                    };
+                    let (fx, fy, fz) = (hx + ox, hy + oy, hz + oz);
+                    let lit = self.light_portal(game, fx, fy, fz);
+                    if !lit {
+                        let here = game.world.lock().ok().and_then(|w| w.block(fx, fy, fz)).unwrap_or(1);
+                        if here == 0 {
+                            if let Some(f) = state_of("fire", &[]) {
+                                game.server_block(fx, fy, fz, f);
+                                self.record(fx, fy, fz, f);
+                            }
+                        }
+                    }
+                    sound::play(if held == "fire_charge" { "item.firecharge.use" } else { "item.flintandsteel.use" }, 1.0, 1.0);
+                    if held == "fire_charge" {
+                        self.use_held(game);
+                    } else {
+                        self.wear_held(game, 1);
+                    }
+                    return;
+                }
                 let interacted = !sneaking && self.interact(game, hx, hy, hz, target);
                 self.used_block.store(interacted, Ordering::SeqCst);
                 if interacted {
@@ -1097,6 +1209,14 @@ impl LocalWorld {
     fn use_item(&self, game: &Game) {
         let Some(item) = game.held_item() else { return };
         let slot = game.held_slot();
+        if item == "ender_eye" {
+            self.throw_eye(game);
+            return;
+        }
+        if item == "bow" || item == "crossbow" {
+            self.shoot_bow(game);
+            return;
+        }
         if let Some(armour) = survival::armour_slot(&item) {
             if let Ok(mut inv) = game.inventory.lock() {
                 let held = inv.player[36 + slot].take();
@@ -1161,6 +1281,29 @@ impl LocalWorld {
         }
         sound::play("entity.player.burp", 0.5, 1.0);
         self.emit_health();
+    }
+
+    /// An eye of ender flies off toward the nearest stronghold.
+    fn throw_eye(&self, game: &Game) {
+        if self.here() != Dim::Overworld {
+            return;
+        }
+        let (px, py, pz) = game.player.lock().map(|p| (p.x, p.y + 1.5, p.z)).unwrap_or_default();
+        let target = self.gen().and_then(|g| g.structures.as_ref().and_then(|s| s.nearest_stronghold(px.floor() as i32, pz.floor() as i32)));
+        let Some((tx, tz)) = target else { return };
+        let Some(item) = item_id("ender_eye") else { return };
+        let (dx, dz) = (tx as f64 - px, tz as f64 - pz);
+        let len = (dx * dx + dz * dz).sqrt().max(0.1);
+        let goal = (px + dx / len * 12.0, py + 4.0, pz + dz / len * 12.0);
+        self.use_held(game);
+        sound::play("entity.ender_eye.launch", 1.0, 1.0);
+        let id = self.next_id.load(Ordering::SeqCst);
+        self.drop_item(game, survival::stack(item, 1), (px, py, pz), None, 9999);
+        if let Ok(mut d) = self.drops.lock() {
+            if let Some(e) = d.get_mut(&id) {
+                e.flight = Some((goal, 50));
+            }
+        }
     }
 
     fn open_table(&self, game: &Game) {
@@ -1661,6 +1804,24 @@ impl LocalWorld {
             for (id, d) in drops.iter_mut() {
                 d.age += 1;
                 d.delay = d.delay.saturating_sub(1);
+                if let Some((goal, left)) = d.flight {
+                    let (gx, gy, gz) = goal;
+                    d.body.x += (gx - d.body.x) * 0.08;
+                    d.body.y += (gy - d.body.y) * 0.08;
+                    d.body.z += (gz - d.body.z) * 0.08;
+                    if left <= 1 {
+                        d.flight = None;
+                        // Most fall to be picked up again; some break.
+                        if (d.body.x * 31.0 + d.body.z * 17.0).sin().abs() < 0.2 {
+                            d.age = 99999;
+                        } else {
+                            d.delay = 20;
+                        }
+                    } else {
+                        d.flight = Some((goal, left - 1));
+                    }
+                    continue;
+                }
                 if world.is_loaded(d.body.x.floor() as i32, d.body.z.floor() as i32) {
                     // Slide to a stop on the ground.
                     let before = (d.body.vx, d.body.vz);
@@ -1767,9 +1928,14 @@ impl LocalWorld {
     // ------------------------------------------------------------ mobs
 
     fn attack(&self, game: &Game, id: i32) {
-        let (px, py, pz) = game.player.lock().map(|p| (p.x, p.y, p.z)).unwrap_or_default();
         let weapon = game.held_item().unwrap_or_default();
-        let damage = weapon_damage(&weapon);
+        self.strike(game, id, weapon_damage(&weapon), true);
+    }
+
+    /// A mob hurt by the player (`melee`: by hand or weapon, else an arrow).
+    fn strike(&self, game: &Game, id: i32, damage: f32, melee: bool) {
+        let (px, py, pz) = game.player.lock().map(|p| (p.x, p.y, p.z)).unwrap_or_default();
+        let weapon = if melee { game.held_item().unwrap_or_default() } else { String::new() };
         let mut killed = None;
         let mut hit = false;
         if let Ok(mut mobs) = self.mobs.lock() {
@@ -1785,22 +1951,41 @@ impl LocalWorld {
             m.body.vx += dx / len * 0.45;
             m.body.vz += dz / len * 0.45;
             m.body.vy = 0.36;
-            if !m.hostile {
+            if matches!(m.kind, "zombified_piglin" | "enderman") {
+                m.hostile = true;
+            } else if !m.hostile {
                 // Run away.
                 m.wander_yaw = (-dx).atan2(dz).to_degrees() as f32 + 180.0;
                 m.wander = 60;
+            }
+            if m.kind == "end_crystal" {
+                m.health = 0.0;
+            }
+            if m.kind == "enderman" && m.health > 0.0 {
+                // Away it goes.
+                m.body.x += (self.roll() - 0.5) * 24.0;
+                m.body.z += (self.roll() - 0.5) * 24.0;
+                m.body.y += 8.0;
+                m.body.vy = 0.0;
             }
             sound::play_at(&format!("entity.{}.hurt", m.kind), 1.0, 1.0, [m.body.x, m.body.y, m.body.z], [px, py, pz]);
             if m.health <= 0.0 {
                 killed = mobs.remove(&id);
             }
         }
-        if hit && self.survival {
+        if hit && self.survival && melee {
             if survival::max_damage(&weapon) > 0 {
                 self.wear_held(game, if weapon.ends_with("_sword") { 1 } else { 2 });
             }
             if let Ok(mut h) = self.hunger.lock() {
                 h.exhaust(0.1);
+            }
+        }
+        if let Some(m) = killed.as_ref() {
+            match m.kind {
+                "end_crystal" => self.blast(game, (m.body.x, m.body.y, m.body.z), 3.0, 30.0, true),
+                "ender_dragon" => self.dragon_defeated(game),
+                _ => {}
             }
         }
         if let Some(m) = killed {
@@ -1826,7 +2011,10 @@ impl LocalWorld {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let yaw = (self.roll() * 360.0) as f32;
         let body = Player { x, y, z, prev: (x, y, z), yaw, placed: true, ..Default::default() };
-        let hostile = matches!(kind, "zombie" | "skeleton" | "creeper" | "spider");
+        let hostile = matches!(
+            kind,
+            "zombie" | "skeleton" | "creeper" | "spider" | "piglin" | "hoglin" | "magma_cube" | "ghast" | "blaze" | "wither_skeleton" | "ender_dragon"
+        );
         if let Ok(mut es) = game.entities.lock() {
             let pos = [x, y, z];
             es.list.insert(
@@ -1841,6 +2029,63 @@ impl LocalWorld {
 
     /// Looks for a place to put a new mob near the player.
     fn try_spawn(&self, game: &Game, px: f64, pz: f64, night: bool) {
+        match self.here() {
+            Dim::Overworld => self.try_spawn_overworld(game, px, pz, night),
+            d => self.try_spawn_other(game, px, pz, d),
+        }
+    }
+
+    /// The Nether and the End: their own mobs, any time of day.
+    fn try_spawn_other(&self, game: &Game, px: f64, pz: f64, dim: Dim) {
+        let count = self.mobs.lock().map(|m| m.values().filter(|m| !matches!(m.kind, "ender_dragon" | "end_crystal")).count()).unwrap_or(99);
+        if count >= if dim == Dim::End { 6 } else { 12 } {
+            return;
+        }
+        let angle = self.roll() * std::f64::consts::TAU;
+        let dist = 20.0 + self.roll() * 24.0;
+        let (x, z) = ((px + angle.cos() * dist).floor() as i32, (pz + angle.sin() * dist).floor() as i32);
+        let spots: Vec<(i32, u16)> = {
+            let Ok(w) = game.world.lock() else { return };
+            if !w.is_loaded(x, z) {
+                return;
+            }
+            (w.min_y + 1..w.min_y + w.height - 3)
+                .filter_map(|y| {
+                    let s = w.block(x, y - 1, z)?;
+                    (s != 0 && shape(s) == Shape::Cube && w.block(x, y, z) == Some(0) && w.block(x, y + 1, z) == Some(0)).then_some((y, s))
+                })
+                .collect()
+        };
+        if spots.is_empty() {
+            return;
+        }
+        let (y, ground) = spots[(self.roll() * spots.len() as f64) as usize % spots.len()];
+        let (fx, fy, fz) = (x as f64 + 0.5, y as f64, z as f64 + 0.5);
+        let kind = if dim == Dim::End {
+            "enderman"
+        } else {
+            let biome = self.gen().map(|g| g.biome(x, y, z)).unwrap_or("nether_wastes");
+            let r = self.roll();
+            if name_of(ground) == "nether_bricks" {
+                if r < 0.5 { "blaze" } else { "wither_skeleton" }
+            } else {
+                match biome {
+                    "crimson_forest" => if r < 0.4 { "piglin" } else if r < 0.7 { "hoglin" } else { "zombified_piglin" },
+                    "warped_forest" => "enderman",
+                    "soul_sand_valley" => if r < 0.8 { "skeleton" } else { "ghast" },
+                    "basalt_deltas" => if r < 0.85 { "magma_cube" } else { "ghast" },
+                    _ => if r < 0.55 { "zombified_piglin" } else if r < 0.7 { "magma_cube" } else if r < 0.85 { "piglin" } else if r < 0.95 { "enderman" } else { "ghast" },
+                }
+            }
+        };
+        let fy = if kind == "ghast" { fy + 4.0 } else { fy };
+        let group = if kind == "zombified_piglin" { 3 } else { 1 };
+        for i in 0..group {
+            self.spawn_mob(game, kind, fx + (i % 2) as f64, fy, fz + (i / 2) as f64);
+        }
+    }
+
+    fn try_spawn_overworld(&self, game: &Game, px: f64, pz: f64, night: bool) {
         let (passive, hostile) =
             self.mobs.lock().map(|m| (m.values().filter(|m| !m.hostile).count(), m.values().filter(|m| m.hostile).count())).unwrap_or((99, 99));
         let want_hostile = night && hostile < 8 && self.roll() < 0.6;
@@ -1887,6 +2132,9 @@ impl LocalWorld {
 
     /// One tick of the world: mobs, falling, healing.
     fn tick(&self, game: &Game, tick: u64) {
+        if !self.dead.load(Ordering::SeqCst) && self.check_portals(game) {
+            return;
+        }
         let (px, py, pz, on_ground, flying, in_fluid) =
             game.player.lock().map(|p| (p.x, p.y, p.z, p.on_ground, p.flying, p.in_water || p.in_lava)).unwrap_or_default();
         let survival = self.survival;
@@ -1911,7 +2159,8 @@ impl LocalWorld {
                     self.hurt_player(game, fall.ceil() as f32, survival::Cause::Fall);
                 }
             }
-            if py < (terrain::MIN_Y - 64) as f64 && tick % 10 == 0 {
+            let bottom = game.world.lock().map(|w| w.min_y).unwrap_or(terrain::MIN_Y);
+            if py < (bottom - 64) as f64 && tick % 10 == 0 {
                 self.hurt_player(game, 4.0, survival::Cause::Void);
             }
             self.tick_body(game, tick);
@@ -1925,6 +2174,7 @@ impl LocalWorld {
         }
 
         // Mobs think and move.
+        let mut fire = Vec::new();
         let mut explode = Vec::new();
         let mut hits = 0.0f32;
         let mut hitter = "zombie";
@@ -1934,6 +2184,10 @@ impl LocalWorld {
             let Ok(mut mobs) = self.mobs.lock() else { return };
             let mut dice = self.dice.lock().unwrap_or_else(|e| e.into_inner());
             for m in mobs.values_mut() {
+                // The dragon and its crystals keep to themselves.
+                if matches!(m.kind, "ender_dragon" | "end_crystal") {
+                    continue;
+                }
                 let (dx, dy, dz) = (px - m.body.x, py - m.body.y, pz - m.body.z);
                 let dist = (dx * dx + dz * dz).sqrt();
                 if dist > 112.0 || (m.hostile && dist > 80.0) || !world.is_loaded(m.body.x.floor() as i32, m.body.z.floor() as i32) {
@@ -1942,6 +2196,46 @@ impl LocalWorld {
                 }
                 m.cooldown = m.cooldown.saturating_sub(1);
                 m.hurt = m.hurt.saturating_sub(1);
+                // Ghasts and blazes float, and shoot from a distance.
+                if matches!(m.kind, "ghast" | "blaze") {
+                    let height = if m.kind == "ghast" { 6.0 } else { 2.0 };
+                    let keep = if m.kind == "ghast" { 14.0 } else { 6.0 };
+                    let aim = m.hostile && survival && !dead && dist < if m.kind == "ghast" { 48.0 } else { 18.0 };
+                    let (tx, ty, tz) = if aim {
+                        (px - dx / dist.max(0.1) * keep, py + height, pz - dz / dist.max(0.1) * keep)
+                    } else {
+                        if m.wander == 0 {
+                            m.wander_yaw = (dice.unit() * 360.0) as f32;
+                            m.wander = 80;
+                        }
+                        m.wander -= 1;
+                        let a = (m.wander_yaw as f64).to_radians();
+                        (m.body.x + a.cos() * 4.0, m.body.y + (dice.unit() - 0.5), m.body.z + a.sin() * 4.0)
+                    };
+                    let (mx, my, mz) = (tx - m.body.x, ty - m.body.y, tz - m.body.z);
+                    let len = (mx * mx + my * my + mz * mz).sqrt().max(0.001);
+                    let step = 0.08f64.min(len);
+                    let next = (m.body.x + mx / len * step, m.body.y + my / len * step, m.body.z + mz / len * step);
+                    let free = world.block(next.0.floor() as i32, next.1.floor() as i32, next.2.floor() as i32).map_or(false, |b| b == 0 || shape(b).is_liquid());
+                    if free {
+                        (m.body.x, m.body.y, m.body.z) = next;
+                    }
+                    if aim {
+                        m.body.yaw = (-dx).atan2(dz).to_degrees() as f32;
+                        if m.cooldown == 0 {
+                            m.cooldown = if m.kind == "ghast" { 60 } else { 30 };
+                            let from = [m.body.x, m.body.y + if m.kind == "ghast" { 2.0 } else { 1.2 }, m.body.z];
+                            let (vx, vy, vz) = (px - from[0], py + 1.0 - from[1], pz - from[2]);
+                            let vl = (vx * vx + vy * vy + vz * vz).sqrt().max(0.1);
+                            let sp = if m.kind == "ghast" { 0.6 } else { 0.8 };
+                            let kind = if m.kind == "ghast" { ShotKind::Ghast } else { ShotKind::Blaze };
+                            fire.push((from, [vx / vl * sp, vy / vl * sp, vz / vl * sp], kind));
+                            let sound = if m.kind == "ghast" { "entity.ghast.shoot" } else { "entity.blaze.shoot" };
+                            sound::play_at(sound, 1.0, 1.0, [m.body.x, m.body.y, m.body.z], [px, py, pz]);
+                        }
+                    }
+                    continue;
+                }
                 let mut input = Input::default();
                 let chasing = m.hostile && survival && !dead && dist < 16.0 && dy.abs() < 6.0;
                 if chasing {
@@ -1960,10 +2254,17 @@ impl LocalWorld {
                         }
                         input.forward = m.speed();
                     }
-                    let reach = if m.kind == "spider" { 1.8 } else { 1.5 };
+                    let reach = match m.kind {
+                        "spider" => 1.8,
+                        "hoglin" | "enderman" | "magma_cube" => 2.0,
+                        _ => 1.5,
+                    };
+                    if m.kind == "magma_cube" && m.body.on_ground {
+                        input.jump = true;
+                    }
                     if m.kind != "creeper" && dist < reach && dy.abs() < 1.6 && m.cooldown == 0 {
                         m.cooldown = 20;
-                        hits += if m.kind == "zombie" { 3.0 } else { 2.0 };
+                        hits += mob_damage(m.kind);
                         hitter = m.kind;
                     }
                 } else {
@@ -2027,6 +2328,13 @@ impl LocalWorld {
         if hits > 0.0 {
             self.hurt_player(game, hits, survival::Cause::Mob(hitter));
         }
+        for (from, vel, kind) in fire {
+            self.shoot(game, from, vel, kind);
+        }
+        self.tick_shots(game);
+        if self.here() == Dim::End {
+            self.tick_dragon(game, tick);
+        }
         for id in explode {
             self.explode(game, id, px, py, pz);
         }
@@ -2070,6 +2378,759 @@ impl LocalWorld {
             self.spill(game, x, y, z);
             self.forget_sign(game, x, y, z);
         }
+    }
+}
+
+// ------------------------------------------------------------ dimensions
+
+impl LocalWorld {
+    fn here(&self) -> Dim {
+        self.dim.lock().map(|d| *d).unwrap_or_default()
+    }
+
+    /// A dimension's generator: made the first time (reading the game
+    /// files takes a moment), kept after.
+    fn gen_for(&self, d: Dim) -> Option<Arc<crate::world::gen::chunk::Generator>> {
+        if self.here() == d {
+            return self.gen();
+        }
+        if let Some(g) = self.stash.lock().ok().and_then(|s| s.get(&d).and_then(|x| x.gen.clone())) {
+            return Some(g);
+        }
+        let g = Arc::new(crate::worldgen::from_game_files_dim(self.seed, d).ok()?);
+        if let Ok(mut s) = self.stash.lock() {
+            s.entry(d).or_default().gen = Some(g.clone());
+        }
+        Some(g)
+    }
+
+    /// Moves the player's world to another dimension: this one's things
+    /// put aside, that one's brought back, the view emptied to be filled
+    /// again. The player's position is set by the caller.
+    fn change_dimension(&self, game: &Game, to: Dim) -> bool {
+        let from = self.here();
+        if from == to {
+            return true;
+        }
+        if self.gen().is_none() {
+            emit(Event::Chat { text: "The Nether and the End need the game's own world generation (sign in once, then make a new world).".into(), kind: "system".into() });
+            return false;
+        }
+        emit(Event::Status { text: format!("Going to {}…", match to { Dim::Nether => "the Nether", Dim::End => "the End", Dim::Overworld => "the Overworld" }) });
+        let Some(g) = self.gen_for(to) else {
+            emit(Event::Chat { text: "Couldn't read that dimension from the game files.".into(), kind: "system".into() });
+            return false;
+        };
+        self.close_grid(game);
+        if let Ok(mut inv) = game.inventory.lock() {
+            inv.open = None;
+        }
+        emit(Event::CloseScreen {});
+        self.save(game);
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        let pos = game.player.lock().map(|p| (p.x, p.y, p.z)).ok();
+        let take = |m: &Mutex<HashMap<(i32, i32, i32), u16>>| m.lock().map(|mut e| std::mem::take(&mut *e)).unwrap_or_default();
+        let mine = DimData {
+            edits: take(&self.edits),
+            containers: self.containers.lock().map(|mut e| std::mem::take(&mut *e)).unwrap_or_default(),
+            signs: self.signs.lock().map(|mut e| std::mem::take(&mut *e)).unwrap_or_default(),
+            banners: self.banners.lock().map(|mut e| std::mem::take(&mut *e)).unwrap_or_default(),
+            loot: self.loot.lock().map(|mut e| std::mem::take(&mut *e)).unwrap_or_default(),
+            gen: self.gen.lock().ok().and_then(|mut g| g.take()),
+            pos,
+        };
+        let next = {
+            let Ok(mut stash) = self.stash.lock() else { return false };
+            let next = stash.remove(&to).unwrap_or_default();
+            stash.insert(from, mine);
+            next
+        };
+        if let Ok(mut e) = self.edits.lock() {
+            *e = next.edits;
+        }
+        if let Ok(mut e) = self.containers.lock() {
+            *e = next.containers;
+        }
+        if let Ok(mut e) = self.signs.lock() {
+            *e = next.signs;
+        }
+        if let Ok(mut e) = self.banners.lock() {
+            *e = next.banners;
+        }
+        if let Ok(mut e) = self.loot.lock() {
+            *e = next.loot;
+        }
+        if let Ok(mut e) = self.gen.lock() {
+            *e = Some(g.clone());
+        }
+        if let Ok(mut d) = self.dim.lock() {
+            *d = to;
+        }
+        for m in [&self.loaded] {
+            if let Ok(mut l) = m.lock() {
+                l.clear();
+            }
+        }
+        if let Ok(mut r) = self.relight.lock() {
+            r.clear();
+        }
+        if let Ok(mut m) = self.mobs.lock() {
+            m.clear();
+        }
+        if let Ok(mut d) = self.drops.lock() {
+            d.clear();
+        }
+        if let Ok(mut s) = self.shots.lock() {
+            s.clear();
+        }
+        if let Ok(mut es) = game.entities.lock() {
+            es.list.clear();
+        }
+        if let Ok(mut o) = self.open_box.lock() {
+            *o = None;
+        }
+        if let Ok(mut f) = self.fall_start.lock() {
+            *f = None;
+        }
+        game.reset(g.min_y, g.height);
+        game.set_dimension(to.id());
+        self.dirty.store(true, Ordering::SeqCst);
+        true
+    }
+
+    fn put_player(&self, game: &Game, (x, y, z): (f64, f64, f64), yaw: Option<f32>) {
+        if let Ok(mut p) = game.player.lock() {
+            p.x = x;
+            p.y = y;
+            p.z = z;
+            p.vx = 0.0;
+            p.vy = 0.0;
+            p.vz = 0.0;
+            p.prev = (x, y, z);
+            if let Some(yaw) = yaw {
+                p.yaw = yaw;
+            }
+            p.placed = true;
+        }
+        self.portal_ticks.store(0, Ordering::SeqCst);
+        self.portal_wait.store(100, Ordering::SeqCst);
+    }
+
+    /// A block of a dimension whose chunks may not be loaded yet: the
+    /// player's changes, else what the generator makes there.
+    fn block_in(&self, g: &crate::world::gen::chunk::Generator, cache: &mut HashMap<(i32, i32), Vec<Option<crate::world::chunk::Section>>>, x: i32, y: i32, z: i32) -> u16 {
+        if let Some(s) = self.edits.lock().ok().and_then(|e| e.get(&(x, y, z)).copied()) {
+            return s;
+        }
+        if y < g.min_y || y >= g.min_y + g.height {
+            return 0;
+        }
+        let sections = cache.entry((x >> 4, z >> 4)).or_insert_with(|| g.generate(x >> 4, z >> 4));
+        let ly = (y - g.min_y) as usize;
+        sections
+            .get(ly >> 4)
+            .and_then(|s| s.as_ref())
+            .map(|sec| sec[crate::world::chunk::section_index((x & 15) as usize, ly & 15, (z & 15) as usize)])
+            .unwrap_or(0)
+    }
+
+    /// Through a Nether portal, to the other side.
+    fn use_nether_portal(&self, game: &Game) {
+        let from = self.here();
+        let to = if from == Dim::Nether { Dim::Overworld } else { Dim::Nether };
+        if from == Dim::End {
+            return;
+        }
+        let (px, pz) = game.player.lock().map(|p| (p.x, p.z)).unwrap_or_default();
+        let scale = if to == Dim::Nether { 0.125 } else { 8.0 };
+        let (tx, tz) = ((px * scale).clamp(-29_999_000.0, 29_999_000.0).floor() as i32, (pz * scale).clamp(-29_999_000.0, 29_999_000.0).floor() as i32);
+        if !self.change_dimension(game, to) {
+            return;
+        }
+        let Some(g) = self.gen() else { return };
+        // A portal already near there, or a new one.
+        let reach = if to == Dim::Nether { 16 } else { 128 };
+        let near = self
+            .portals
+            .lock()
+            .ok()
+            .and_then(|p| p.iter().filter(|(d, x, _, z)| *d == to && (x - tx).abs() <= reach && (z - tz).abs() <= reach).min_by_key(|(_, x, _, z)| (x - tx).abs() + (z - tz).abs()).copied());
+        let (bx, by, bz) = match near {
+            Some((_, x, y, z)) => (x, y, z),
+            None => self.build_portal(&g, tx, tz),
+        };
+        self.put_player(game, (bx as f64 + 0.5, by as f64, bz as f64 + 0.5), None);
+        sound::play("block.portal.travel", 0.25, 1.0);
+    }
+
+    /// A new portal frame (4 wide, 5 tall, along x) at a dry spot near
+    /// (`tx`, `tz`), on a platform if it would float. Returns a portal block
+    /// inside it (the bottom-left one).
+    fn build_portal(&self, g: &crate::world::gen::chunk::Generator, tx: i32, tz: i32) -> (i32, i32, i32) {
+        let mut cache = HashMap::new();
+        let nether = g.dim == Dim::Nether;
+        let (lo, hi) = if nether { (g.sea_level + 1, g.min_y + g.height - 10) } else { (g.sea_level, g.min_y + g.height - 10) };
+        let mut found = None;
+        'search: for r in 0i32..=16 {
+            for dx in -r..=r {
+                for dz in -r..=r {
+                    if dx.abs() != r && dz.abs() != r {
+                        continue;
+                    }
+                    let (x, z) = (tx + dx, tz + dz);
+                    for y in (lo..=hi).rev() {
+                        let ok = (0..4).all(|i| {
+                            let floor = self.block_in(g, &mut cache, x + i - 1, y - 1, z);
+                            floor != 0 && shape(floor) == Shape::Cube && (0..4).all(|h| self.block_in(g, &mut cache, x + i - 1, y + h, z) == 0)
+                        });
+                        if ok {
+                            found = Some((x, y, z));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+        }
+        let (x, y, z) = found.unwrap_or((tx, if nether { 70 } else { g.sea_level + 8 }, tz));
+        let obsidian = state_of("obsidian", &[]).unwrap_or(1);
+        let portal = state_of("nether_portal", &[("axis", "x")]).unwrap_or(0);
+        for i in -1..=2 {
+            for h in -1..=3 {
+                let frame = i == -1 || i == 2 || h == -1 || h == 3;
+                self.record(x + i, y + h, z, if frame { obsidian } else { portal });
+            }
+            // Room to step out, and something to stand on.
+            for side in [-1, 1] {
+                for h in 0..3 {
+                    self.record(x + i, y + h, z + side, 0);
+                }
+                let under = self.block_in(g, &mut cache, x + i, y - 1, z + side);
+                if under == 0 || shape(under).is_liquid() {
+                    self.record(x + i, y - 1, z + side, obsidian);
+                }
+            }
+        }
+        if let Ok(mut p) = self.portals.lock() {
+            p.push((g.dim, x, y, z));
+        }
+        (x, y, z)
+    }
+
+    /// Flint and steel on an obsidian frame: fills it with portal.
+    fn light_portal(&self, game: &Game, x: i32, y: i32, z: i32) -> bool {
+        let Ok(w) = game.world.lock() else { return false };
+        let obsidian = state_of("obsidian", &[]);
+        let at = |x: i32, y: i32, z: i32| w.block(x, y, z).unwrap_or(1);
+        let open = |s: u16| s == 0 || name_of(s) == "fire";
+        let is_obs = |s: u16| Some(s) == obsidian;
+        if !open(at(x, y, z)) {
+            return false;
+        }
+        for (ux, uz, axis) in [(1, 0, "x"), (0, 1, "z")] {
+            let mut by = y;
+            while by > w.min_y && open(at(x, by - 1, z)) && y - by < 21 {
+                by -= 1;
+            }
+            if !is_obs(at(x, by - 1, z)) {
+                continue;
+            }
+            let mut left = 0;
+            while left < 21 && open(at(x - ux * (left + 1), by, z - uz * (left + 1))) {
+                left += 1;
+            }
+            let mut right = 0;
+            while right < 21 && open(at(x + ux * (right + 1), by, z + uz * (right + 1))) {
+                right += 1;
+            }
+            let width = left + right + 1;
+            let (sx, sz) = (x - ux * left, z - uz * left);
+            if !(2..=21).contains(&width) || !is_obs(at(sx - ux, by, sz - uz)) || !is_obs(at(sx + ux * width, by, sz + uz * width)) {
+                continue;
+            }
+            let mut height = 0;
+            while height < 22 && open(at(sx, by + height, sz)) {
+                height += 1;
+            }
+            if !(3..=21).contains(&height) {
+                continue;
+            }
+            let mut ok = true;
+            for i in 0..width {
+                let (cx, cz) = (sx + ux * i, sz + uz * i);
+                ok &= is_obs(at(cx, by - 1, cz)) && is_obs(at(cx, by + height, cz));
+                for h in 0..height {
+                    ok &= open(at(cx, by + h, cz));
+                }
+            }
+            for h in 0..height {
+                ok &= is_obs(at(sx - ux, by + h, sz - uz)) && is_obs(at(sx + ux * width, by + h, sz + uz * width));
+            }
+            if !ok {
+                continue;
+            }
+            drop(w);
+            let portal = state_of("nether_portal", &[("axis", axis)]).unwrap_or(0);
+            for i in 0..width {
+                for h in 0..height {
+                    let (cx, cz) = (sx + ux * i, sz + uz * i);
+                    game.server_block(cx, by + h, cz, portal);
+                    self.record(cx, by + h, cz, portal);
+                }
+            }
+            if let Ok(mut p) = self.portals.lock() {
+                p.push((self.here(), sx, by, sz));
+            }
+            sound::play("block.portal.trigger", 0.5, 1.0);
+            return true;
+        }
+        false
+    }
+
+    /// A portal's frame or a portal block broke: the whole portal goes.
+    fn break_portal(&self, game: &Game, x: i32, y: i32, z: i32) {
+        let portal_name = |s: u16| name_of(s) == "nether_portal";
+        let mut todo: Vec<(i32, i32, i32)> = vec![(x + 1, y, z), (x - 1, y, z), (x, y + 1, z), (x, y - 1, z), (x, y, z + 1), (x, y, z - 1), (x, y, z)];
+        let mut seen = HashSet::new();
+        let mut gone = Vec::new();
+        while let Some(p) = todo.pop() {
+            if gone.len() > 500 || !seen.insert(p) {
+                continue;
+            }
+            let s = game.world.lock().ok().and_then(|w| w.block(p.0, p.1, p.2)).unwrap_or(0);
+            if portal_name(s) {
+                gone.push(p);
+                for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                    todo.push((p.0 + dx, p.1 + dy, p.2 + dz));
+                }
+            }
+        }
+        for (px, py, pz) in &gone {
+            game.set_block(*px, *py, *pz, 0);
+            self.record(*px, *py, *pz, 0);
+        }
+        if !gone.is_empty() {
+            let here = self.here();
+            if let Ok(mut p) = self.portals.lock() {
+                p.retain(|(d, px, py, pz)| !(*d == here && gone.contains(&(*px, *py, *pz))));
+            }
+        }
+    }
+
+    /// An eye of ender in a portal frame; twelve make the portal.
+    fn fill_frame(&self, game: &Game, x: i32, y: i32, z: i32, state: u16) {
+        let Some(filled) = with_prop(state, "eye", "true") else { return };
+        game.server_block(x, y, z, filled);
+        self.record(x, y, z, filled);
+        self.use_held(game);
+        sound::play("block.end_portal_frame.fill", 1.0, 1.0);
+        let eye = |x: i32, z: i32| {
+            game.world.lock().ok().and_then(|w| w.block(x, y, z)).map_or(false, |s| name_of(s) == "end_portal_frame" && prop(s, "eye") == Some("true"))
+        };
+        for cx in x - 3..=x + 3 {
+            for cz in z - 3..=z + 3 {
+                let ring = (-1..=1).all(|d| eye(cx + d, cz - 2) && eye(cx + d, cz + 2) && eye(cx - 2, cz + d) && eye(cx + 2, cz + d));
+                if ring {
+                    let portal = state_of("end_portal", &[]).unwrap_or(0);
+                    for dx in -1..=1 {
+                        for dz in -1..=1 {
+                            game.server_block(cx + dx, y, cz + dz, portal);
+                            self.record(cx + dx, y, cz + dz, portal);
+                        }
+                    }
+                    sound::play("block.end_portal.spawn", 1.0, 1.0);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Into the End: onto the obsidian platform, the dragon waiting.
+    fn enter_end(&self, game: &Game) {
+        if !self.change_dimension(game, Dim::End) {
+            return;
+        }
+        let obsidian = state_of("obsidian", &[]).unwrap_or(1);
+        for x in 98..=102 {
+            for z in -2..=2 {
+                self.record(x, 48, z, obsidian);
+                for y in 49..=51 {
+                    self.record(x, y, z, 0);
+                }
+            }
+        }
+        self.put_player(game, (100.5, 49.0, 0.5), Some(90.0));
+        if !self.dragon_dead.load(Ordering::SeqCst) {
+            self.spawn_mob(game, "ender_dragon", 0.5, 90.0, 0.5);
+            for (x, z, _, h, _) in crate::world::gen::features::end_spikes() {
+                self.spawn_mob(game, "end_crystal", x as f64 + 0.5, (h + 1) as f64, z as f64 + 0.5);
+            }
+        }
+    }
+
+    /// Where the player comes back to in the overworld: their bed, or the
+    /// world's spawn.
+    fn home(&self) -> (f64, f64, f64) {
+        match self.bed.lock().ok().and_then(|b| *b) {
+            Some((bx, by, bz)) => (bx as f64 + 0.5, by as f64 + 0.6, bz as f64 + 0.5),
+            None => self.spawn,
+        }
+    }
+
+    /// Out of the End through the exit portal.
+    fn leave_end(&self, game: &Game) {
+        if self.change_dimension(game, Dim::Overworld) {
+            self.put_player(game, self.home(), None);
+        }
+    }
+
+    /// Standing in a portal: the Nether one after a few seconds, the End
+    /// one at once. True if the player went through.
+    fn check_portals(&self, game: &Game) -> bool {
+        let (x, y, z, creative) = match game.player.lock() {
+            Ok(p) => (p.x.floor() as i32, p.y, p.z.floor() as i32, !self.survival),
+            Err(_) => return false,
+        };
+        let (feet, head) = game
+            .world
+            .lock()
+            .map(|w| (w.block(x, y.floor() as i32, z).unwrap_or(0), w.block(x, (y + 1.0).floor() as i32, z).unwrap_or(0)))
+            .unwrap_or((0, 0));
+        let named = |n: &str| name_of(feet) == n || name_of(head) == n;
+        let wait = self.portal_wait.load(Ordering::SeqCst);
+        if named("end_portal") {
+            if wait > 0 {
+                return false;
+            }
+            if self.here() == Dim::End {
+                self.leave_end(game);
+            } else {
+                self.enter_end(game);
+            }
+            return true;
+        }
+        if named("nether_portal") {
+            if wait > 0 {
+                return false;
+            }
+            let t = self.portal_ticks.fetch_add(1, Ordering::SeqCst) + 1;
+            if t == 1 {
+                sound::play("block.portal.trigger", 0.3, 1.0);
+            }
+            if creative || t >= 80 {
+                self.use_nether_portal(game);
+                return true;
+            }
+            return false;
+        }
+        self.portal_ticks.store(0, Ordering::SeqCst);
+        if wait > 0 {
+            self.portal_wait.store(wait - 1, Ordering::SeqCst);
+        }
+        false
+    }
+
+    /// An explosion: hurts the player if near, breaks blocks.
+    fn blast(&self, game: &Game, (cx, cy, cz): (f64, f64, f64), radius: f64, power: f32, fire: bool) {
+        let (px, py, pz) = game.player.lock().map(|p| (p.x, p.y, p.z)).unwrap_or_default();
+        sound::play_at("entity.generic.explode", 4.0, 1.0, [cx, cy, cz], [px, py, pz]);
+        let d = ((px - cx).powi(2) + (py + 0.9 - cy).powi(2) + (pz - cz).powi(2)).sqrt();
+        let reach = radius * 2.0 + 1.0;
+        if d < reach {
+            self.hurt_player(game, ((1.0 - d / reach) as f32 * power).max(0.0), survival::Cause::Explosion);
+        }
+        let mut broken = Vec::new();
+        if let Ok(w) = game.world.lock() {
+            let r = radius;
+            for x in (cx - r).floor() as i32..=(cx + r).floor() as i32 {
+                for y in (cy - r).floor() as i32..=(cy + r).floor() as i32 {
+                    for z in (cz - r).floor() as i32..=(cz + r).floor() as i32 {
+                        let dd = (x as f64 + 0.5 - cx).powi(2) + (y as f64 + 0.5 - cy).powi(2) + (z as f64 + 0.5 - cz).powi(2);
+                        if dd > r * r * (0.7 + self.roll() * 0.3) {
+                            continue;
+                        }
+                        if let Some(s) = w.block(x, y, z) {
+                            let h = block_of(s as u32).hardness;
+                            if s != 0 && (0.0..20.0).contains(&h) && !shape(s).is_liquid() {
+                                broken.push((x, y, z));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let fire_state = state_of("fire", &[]);
+        for (x, y, z) in broken {
+            game.set_block(x, y, z, 0);
+            self.record(x, y, z, 0);
+            self.spill(game, x, y, z);
+            self.forget_sign(game, x, y, z);
+        }
+        if fire {
+            if let Some(f) = fire_state {
+                let (fx, fy, fz) = (cx.floor() as i32, cy.floor() as i32, cz.floor() as i32);
+                let below = game.world.lock().ok().and_then(|w| w.block(fx, fy - 1, fz)).unwrap_or(0);
+                if below != 0 && shape(below) == Shape::Cube {
+                    game.set_block(fx, fy, fz, f);
+                    self.record(fx, fy, fz, f);
+                }
+            }
+        }
+    }
+
+    /// Something starts flying.
+    fn shoot(&self, game: &Game, from: [f64; 3], vel: [f64; 3], kind: ShotKind) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let name = match kind {
+            ShotKind::Ghast => "fireball",
+            ShotKind::Blaze => "small_fireball",
+            ShotKind::Arrow => "arrow",
+        };
+        if let Ok(mut es) = game.entities.lock() {
+            es.list.insert(id, Entity { id, uuid: id as u128, kind: kind_id(name), target: from, pos: from, prev: from, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, swing: 0.0, amount: 0.0 });
+        }
+        if let Ok(mut shots) = self.shots.lock() {
+            shots.push(Shot { id, pos: from, vel, kind, age: 0 });
+        }
+    }
+
+    /// Fireballs and arrows fly on; what they hit, they hurt.
+    fn tick_shots(&self, game: &Game) {
+        let (px, py, pz) = game.player.lock().map(|p| (p.x, p.y + 0.9, p.z)).unwrap_or_default();
+        let mut landed: Vec<(Shot, Option<i32>)> = Vec::new();
+        {
+            let Ok(mut shots) = self.shots.lock() else { return };
+            if shots.is_empty() {
+                return;
+            }
+            let Ok(w) = game.world.lock() else { return };
+            let mobs: Vec<(i32, [f64; 3], f64, f64)> = self
+                .mobs
+                .lock()
+                .map(|m| {
+                    m.values()
+                        .map(|m| {
+                            let (wd, h) = match m.kind {
+                                "ender_dragon" => (8.0, 6.0),
+                                "ghast" => (2.0, 4.0),
+                                "end_crystal" => (1.0, 2.0),
+                                _ => (0.4, 1.9),
+                            };
+                            (m.id, [m.body.x, m.body.y, m.body.z], wd, h)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut i = 0;
+            while i < shots.len() {
+                let sh = &mut shots[i];
+                for k in 0..3 {
+                    sh.pos[k] += sh.vel[k];
+                }
+                if sh.kind == ShotKind::Arrow {
+                    sh.vel[1] -= 0.05;
+                }
+                sh.age += 1;
+                let p = sh.pos;
+                let block = w.block(p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32).unwrap_or(0);
+                let solid = block != 0 && !shape(block).is_liquid() && shape(block) != Shape::Hidden;
+                let hit_mob = if sh.kind == ShotKind::Arrow {
+                    mobs.iter().find(|(_, m, wd, h)| (p[0] - m[0]).abs() < *wd && (p[2] - m[2]).abs() < *wd && p[1] > m[1] - 0.2 && p[1] < m[1] + h).map(|x| x.0)
+                } else {
+                    None
+                };
+                let near_player = sh.kind != ShotKind::Arrow && (p[0] - px).powi(2) + (p[1] - py).powi(2) + (p[2] - pz).powi(2) < 1.4;
+                if solid || hit_mob.is_some() || near_player || sh.age > 120 {
+                    let done = shots.remove(i);
+                    landed.push((done, hit_mob));
+                } else {
+                    i += 1;
+                }
+            }
+            if let Ok(mut es) = game.entities.lock() {
+                for sh in shots.iter() {
+                    if let Some(e) = es.list.get_mut(&sh.id) {
+                        e.target = sh.pos;
+                        e.yaw = (-sh.vel[0]).atan2(sh.vel[2]).to_degrees() as f32;
+                    }
+                }
+                for (sh, _) in &landed {
+                    es.list.remove(&sh.id);
+                }
+            }
+        }
+        for (sh, mob) in landed {
+            let p = sh.pos;
+            match sh.kind {
+                ShotKind::Ghast => self.blast(game, (p[0], p[1], p[2]), 1.5, 12.0, true),
+                ShotKind::Blaze => {
+                    if (p[0] - px).powi(2) + (p[1] - py).powi(2) + (p[2] - pz).powi(2) < 2.0 {
+                        self.hurt_player(game, 5.0, survival::Cause::Mob("blaze"));
+                    }
+                }
+                ShotKind::Arrow => {
+                    if let Some(id) = mob {
+                        let speed = (sh.vel[0].powi(2) + sh.vel[1].powi(2) + sh.vel[2].powi(2)).sqrt();
+                        self.strike(game, id, (speed * 3.0).ceil() as f32, false);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Shooting an arrow (a bow, with arrows to shoot).
+    fn shoot_bow(&self, game: &Game) {
+        let has_arrow = game.inventory.lock().map(|inv| inv.player.iter().flatten().any(|s| s.item_name() == "arrow")).unwrap_or(false);
+        if !has_arrow && self.survival {
+            return;
+        }
+        if self.survival {
+            if let Ok(mut inv) = game.inventory.lock() {
+                if let Some(slot) = inv.player.iter().position(|s| s.as_ref().map_or(false, |s| s.item_name() == "arrow")) {
+                    if let Some(s) = inv.player[slot].as_mut() {
+                        s.count -= 1;
+                        if s.count <= 0 {
+                            inv.player[slot] = None;
+                        }
+                    }
+                }
+            }
+            self.wear_held(game, 1);
+            game.emit_inventory();
+        }
+        let (x, y, z, yaw, pitch) = game.player.lock().map(|p| (p.x, p.y + 1.5, p.z, p.yaw, p.pitch)).unwrap_or_default();
+        let (yr, pr) = (yaw.to_radians() as f64, pitch.to_radians() as f64);
+        let dir = [-yr.sin() * pr.cos(), -pr.sin(), yr.cos() * pr.cos()];
+        let speed = 3.0;
+        self.shoot(game, [x + dir[0], y + dir[1], z + dir[2]], [dir[0] * speed, dir[1] * speed, dir[2] * speed], ShotKind::Arrow);
+        sound::play("entity.arrow.shoot", 1.0, 1.0);
+    }
+
+    /// The ender dragon flies round the pillars, swoops at the player,
+    /// perches on the portal now and then, and heals from the crystals.
+    fn tick_dragon(&self, game: &Game, tick: u64) {
+        let (px, py, pz) = game.player.lock().map(|p| (p.x, p.y, p.z)).unwrap_or_default();
+        let crystals = self.mobs.lock().map(|m| m.values().filter(|m| m.kind == "end_crystal").count()).unwrap_or(0);
+        let mut hit = false;
+        if let Ok(mut mobs) = self.mobs.lock() {
+            let Some(d) = mobs.values_mut().find(|m| m.kind == "ender_dragon") else { return };
+            // wander_yaw: angle round the circle; wander: phase timer;
+            // fuse: 0 circling, 1 swooping, 2 perching.
+            if d.wander == 0 {
+                d.fuse = match d.fuse {
+                    0 => {
+                        if self.roll() < 0.3 {
+                            2
+                        } else {
+                            1
+                        }
+                    }
+                    _ => 0,
+                };
+                d.wander = match d.fuse {
+                    1 => 160,
+                    2 => 200,
+                    _ => 300 + (self.roll() * 200.0) as u32,
+                };
+            }
+            d.wander -= 1;
+            if d.wander_yaw.is_nan() {
+                d.wander_yaw = 0.0;
+            }
+            let target = match d.fuse {
+                1 => (px, py + 1.5, pz),
+                2 => (0.5, 70.0, 0.5),
+                _ => {
+                    d.wander_yaw += 0.012;
+                    let a = d.wander_yaw as f64;
+                    (a.cos() * 45.0, 85.0 + (a * 3.0).sin() * 6.0, a.sin() * 45.0)
+                }
+            };
+            let (dx, dy, dz) = (target.0 - d.body.x, target.1 - d.body.y, target.2 - d.body.z);
+            let len = (dx * dx + dy * dy + dz * dz).sqrt().max(0.001);
+            let speed: f64 = if d.fuse == 1 { 0.9 } else { 0.6 };
+            let step = speed.min(len);
+            d.body.x += dx / len * step;
+            d.body.y += dy / len * step;
+            d.body.z += dz / len * step;
+            d.body.yaw = (-dx).atan2(dz).to_degrees() as f32;
+            // Swooping into the player.
+            let close = (d.body.x - px).powi(2) + (d.body.y - py).powi(2) + (d.body.z - pz).powi(2) < 16.0;
+            if close && d.cooldown == 0 {
+                d.cooldown = 30;
+                hit = true;
+                d.fuse = 0;
+                d.wander = 200;
+            }
+            if d.cooldown > 0 {
+                d.cooldown -= 1;
+            }
+            if d.hurt > 0 {
+                d.hurt -= 1;
+            }
+            if crystals > 0 && tick % 10 == 0 {
+                d.health = (d.health + 1.0).min(max_health("ender_dragon"));
+            }
+            if let Ok(mut es) = game.entities.lock() {
+                if let Some(e) = es.list.get_mut(&d.id) {
+                    e.target = [d.body.x, d.body.y, d.body.z];
+                    e.yaw = d.body.yaw;
+                    e.head_yaw = d.body.yaw;
+                }
+            }
+        }
+        if hit {
+            self.hurt_player(game, 10.0, survival::Cause::Mob("ender_dragon"));
+            if let Ok(mut p) = game.player.lock() {
+                let (dx, dz) = (p.x, p.z);
+                let len = (dx * dx + dz * dz).sqrt().max(0.1);
+                p.vx += dx / len * 1.2;
+                p.vz += dz / len * 1.2;
+                p.vy = 0.6;
+            }
+        }
+        if tick % 100 == 0 {
+            sound::play_at("entity.ender_dragon.ambient", 3.0, 1.0, [0.0, 80.0, 0.0], [px, py, pz]);
+        }
+    }
+
+    /// The dragon is beaten: the exit portal opens in the middle, with
+    /// the egg on top.
+    fn dragon_defeated(&self, game: &Game) {
+        if self.dragon_dead.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let top = game
+            .world
+            .lock()
+            .ok()
+            .and_then(|w| (0..w.min_y + w.height).rev().find(|&y| w.block(0, y, 0).map_or(false, |s| s != 0 && shape(s) == Shape::Cube)))
+            .unwrap_or(62);
+        let (bedrock, portal, egg) = (state_of("bedrock", &[]).unwrap_or(1), state_of("end_portal", &[]).unwrap_or(0), state_of("dragon_egg", &[]).unwrap_or(0));
+        let mut put = |x: i32, y: i32, z: i32, s: u16| {
+            game.server_block(x, y, z, s);
+            self.record(x, y, z, s);
+        };
+        for dx in -4i32..=4 {
+            for dz in -4i32..=4 {
+                let d = ((dx * dx + dz * dz) as f64).sqrt();
+                if d <= 3.5 {
+                    put(dx, top, dz, bedrock);
+                    put(dx, top + 1, dz, if d <= 2.5 { portal } else { bedrock });
+                }
+            }
+        }
+        for y in top + 1..=top + 4 {
+            put(0, y, 0, bedrock);
+        }
+        put(0, top + 5, 0, egg);
+        for (dx, dz, f) in [(1, 0, "east"), (-1, 0, "west"), (0, 1, "south"), (0, -1, "north")] {
+            if let Some(t) = state_of("wall_torch", &[("facing", f)]) {
+                put(dx, top + 3, dz, t);
+            }
+        }
+        sound::play("entity.ender_dragon.death", 1.0, 1.0);
+        emit(Event::Chat { text: "The Ender Dragon has been defeated! The way home is open.".into(), kind: "system".into() });
+        self.dirty.store(true, Ordering::SeqCst);
     }
 }
 
@@ -2133,6 +3194,13 @@ fn mob_drops(kind: &str, dice: &mut Dice) -> Vec<(&'static str, i32)> {
         "sheep" => vec![("white_wool", 1), ("mutton", 1 + up_to(1))],
         "chicken" => vec![("chicken", 1), ("feather", up_to(2))],
         "zombie" => vec![("rotten_flesh", up_to(2))],
+        "zombified_piglin" => vec![("rotten_flesh", up_to(1)), ("gold_nugget", up_to(1))],
+        "hoglin" => vec![("porkchop", 2 + up_to(2)), ("leather", up_to(1))],
+        "magma_cube" => vec![("magma_cream", up_to(1))],
+        "ghast" => vec![("ghast_tear", up_to(1)), ("gunpowder", up_to(2))],
+        "blaze" => vec![("blaze_rod", up_to(1))],
+        "wither_skeleton" => vec![("coal", up_to(1)), ("bone", up_to(2)), ("wither_skeleton_skull", if up_to(39) == 0 { 1 } else { 0 })],
+        "enderman" => vec![("ender_pearl", up_to(1))],
         "skeleton" => vec![("bone", up_to(2)), ("arrow", up_to(2))],
         "creeper" => vec![("gunpowder", up_to(2))],
         "spider" => vec![("string", up_to(2))],
@@ -2344,13 +3412,32 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
     let mut time = 1000i64;
     let mut bed = None;
     let mut items: Vec<(usize, String, i32, i32, Vec<(String, String)>)> = Vec::new();
-    let mut boxes: HashMap<(i32, i32, i32), Container> = HashMap::new();
-    let mut signs: HashMap<(i32, i32, i32), [String; 4]> = HashMap::new();
-    let mut loot: HashMap<(i32, i32, i32), String> = HashMap::new();
-    let mut banners: HashMap<(i32, i32, i32), Vec<(String, String)>> = HashMap::new();
-    let mut edits = HashMap::new();
+    // Each dimension's things, and which one the player is in.
+    let mut dims: HashMap<Dim, DimData> = HashMap::new();
+    let mut cur = Dim::Overworld;
+    let mut here = Dim::Overworld;
+    let mut portals = Vec::new();
+    let mut dragon_dead = false;
     for l in saved.lines() {
-        if let Some(v) = l.strip_prefix("seed ") {
+        if let Some(v) = l.strip_prefix("dim ") {
+            cur = Dim::from_id(v.trim());
+        } else if let Some(v) = l.strip_prefix("here ") {
+            here = Dim::from_id(v.trim());
+        } else if l.trim() == "dragon dead" {
+            dragon_dead = true;
+        } else if let Some(v) = l.strip_prefix("portal ") {
+            let p: Vec<&str> = v.split_whitespace().collect();
+            if p.len() == 4 {
+                if let (Ok(x), Ok(y), Ok(z)) = (p[1].parse(), p[2].parse(), p[3].parse()) {
+                    portals.push((Dim::from_id(p[0]), x, y, z));
+                }
+            }
+        } else if let Some(v) = l.strip_prefix("pos ") {
+            let p: Vec<f64> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            if p.len() == 3 {
+                dims.entry(cur).or_default().pos = Some((p[0], p[1], p[2]));
+            }
+        } else if let Some(v) = l.strip_prefix("seed ") {
             saved_seed = v.trim().parse::<u64>().ok();
         } else if let Some(v) = l.strip_prefix("gen ") {
             saved_gen = Some(v.trim().to_string());
@@ -2388,21 +3475,21 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                     let mut c = Container::new(menu);
                     let n: Vec<i32> = p[4..8].iter().map(|x| x.parse().unwrap_or(0)).collect();
                     (c.burn, c.burn_total, c.cook, c.cook_total) = (n[0], n[1], n[2], n[3]);
-                    boxes.insert((pos[0], pos[1], pos[2]), c);
+                    dims.entry(cur).or_default().containers.insert((pos[0], pos[1], pos[2]), c);
                 }
             }
         } else if let Some(v) = l.strip_prefix("banner ") {
             let p: Vec<&str> = v.split_whitespace().collect();
             if p.len() >= 4 {
                 if let (Ok(x), Ok(y), Ok(z)) = (p[0].parse(), p[1].parse(), p[2].parse()) {
-                    banners.insert((x, y, z), parse_patterns(p[3]));
+                    dims.entry(cur).or_default().banners.insert((x, y, z), parse_patterns(p[3]));
                 }
             }
         } else if let Some(v) = l.strip_prefix("loot ") {
             let p: Vec<&str> = v.split_whitespace().collect();
             if p.len() == 4 {
                 if let (Ok(x), Ok(y), Ok(z)) = (p[0].parse(), p[1].parse(), p[2].parse()) {
-                    loot.insert((x, y, z), p[3].to_string());
+                    dims.entry(cur).or_default().loot.insert((x, y, z), p[3].to_string());
                 }
             }
         } else if let Some(v) = l.strip_prefix("sign ") {
@@ -2414,7 +3501,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                 for (i, t) in text.into_iter().take(4).enumerate() {
                     lines[i] = t;
                 }
-                signs.insert((pos[0], pos[1], pos[2]), lines);
+                dims.entry(cur).or_default().signs.insert((pos[0], pos[1], pos[2]), lines);
             }
         } else if let Some(v) = l.strip_prefix("slot ") {
             let p: Vec<&str> = v.split_whitespace().collect();
@@ -2422,7 +3509,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                 let n: Vec<i32> = [0, 1, 2, 3, 5].iter().map(|&k| p[k].parse().unwrap_or(-1)).collect();
                 let damage = p.get(6).and_then(|d| d.parse().ok()).unwrap_or(0);
                 let patterns = p.get(7).map(|t| parse_patterns(t)).unwrap_or_default();
-                if let (Some(c), Some(item)) = (boxes.get_mut(&(n[0], n[1], n[2])), item_id(p[4])) {
+                if let (Some(c), Some(item)) = (dims.entry(cur).or_default().containers.get_mut(&(n[0], n[1], n[2])), item_id(p[4])) {
                     if let Some(slot) = c.slots.get_mut(n[3].max(0) as usize) {
                         *slot = Some(ItemStack { damage, patterns, ..survival::stack(item, n[4].max(1)) });
                     }
@@ -2431,7 +3518,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
         } else {
             let v: Vec<i64> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
             if v.len() == 4 {
-                edits.insert((v[0] as i32, v[1] as i32, v[2] as i32), v[3].clamp(0, u16::MAX as i64) as u16);
+                dims.entry(cur).or_default().edits.insert((v[0] as i32, v[1] as i32, v[2] as i32), v[3].clamp(0, u16::MAX as i64) as u16);
             }
         }
     }
@@ -2467,6 +3554,21 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
         Some(g) => find_spawn(g),
         None => terrain::spawn(seed),
     };
+    // In the Nether or the End when last saved: that dimension's generator
+    // in use, the overworld's kept aside.
+    let here = if gen.is_none() { Dim::Overworld } else { here };
+    let mut gen = gen;
+    if here != Dim::Overworld {
+        match crate::worldgen::from_game_files_dim(seed, here) {
+            Ok(g) => {
+                dims.entry(Dim::Overworld).or_default().gen = gen.take();
+                gen = Some(Arc::new(g));
+            }
+            Err(_) => {}
+        }
+    }
+    let active = dims.remove(&here).unwrap_or_default();
+    let (edits, boxes, signs, banners, loot) = (active.edits, active.containers, active.signs, active.banners, active.loot);
     let world = Arc::new(LocalWorld {
         name: safe.clone(),
         seed,
@@ -2497,10 +3599,23 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
         open_box: Mutex::new(None),
         next_id: AtomicI32::new(1_000_000),
         dice: Mutex::new(Dice(seed | 1)),
-        gen: Mutex::new(gen),
+        dim: Mutex::new(here),
+        stash: Mutex::new(dims),
+        portals: Mutex::new(portals),
+        portal_ticks: AtomicI32::new(0),
+        portal_wait: AtomicI32::new(100),
+        dragon_dead: AtomicBool::new(dragon_dead),
+        epoch: AtomicI32::new(0),
+        shots: Mutex::new(Vec::new()),
+        gen: Mutex::new(gen.clone()),
     });
     let writer = Arc::new(Mutex::new(crate::conn::Writer::local()));
-    let game = Game::new(writer, terrain::MIN_Y, terrain::HEIGHT);
+    let (min_y, height) = match (&gen, here) {
+        (Some(g), d) if d != Dim::Overworld => (g.min_y, g.height),
+        _ => (terrain::MIN_Y, terrain::HEIGHT),
+    };
+    let game = Game::new(writer, min_y, height);
+    game.set_dimension(here.id());
     game.set_local(world.clone());
     if survival {
         game.set_mode(0);
@@ -2603,6 +3718,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
             // Make the chunks on several threads at once (the slow part).
             type Made = (Vec<Option<crate::world::chunk::Section>>, Option<crate::world::chunk::LightData>, Vec<((i32, i32, i32), String)>);
             let gen = world.gen();
+            let epoch = world.epoch.load(Ordering::SeqCst);
             let made: Vec<Made> = match &gen {
                 Some(g) => thread::scope(|scope| {
                     let jobs: Vec<_> = missing.iter().map(|&(cx, cz)| scope.spawn(move || g.generate_with_loot(cx, cz))).collect();
@@ -2614,6 +3730,10 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                 }).collect(),
             };
             for ((cx, cz), (sections, light0, chests)) in missing.iter().zip(made) {
+                // Made for a dimension we've just left.
+                if world.epoch.load(Ordering::SeqCst) != epoch {
+                    break;
+                }
                 game.load_chunk(*cx, *cz, sections, light0);
                 if !chests.is_empty() {
                     let opened = world.containers.lock().map(|c| c.keys().copied().collect::<HashSet<_>>()).unwrap_or_default();
@@ -2708,6 +3828,31 @@ fn find_spawn(g: &crate::world::gen::chunk::Generator) -> (f64, f64, f64) {
         }
     }
     (spot.0 as f64 + 0.5, 100.0, spot.1 as f64 + 0.5)
+}
+
+/// One dimension's things, as lines of the save file.
+fn write_dim(out: &mut String, d: &DimData) {
+    for ((bx, by, bz), c) in d.containers.iter() {
+        out.push_str(&format!("box {bx} {by} {bz} {} {} {} {} {}\n", c.menu, c.burn, c.burn_total, c.cook, c.cook_total));
+        for (i, s) in c.slots.iter().enumerate() {
+            if let Some(s) = s {
+                out.push_str(&format!("slot {bx} {by} {bz} {i} {} {} {} {}\n", s.item_name(), s.count, s.damage, patterns_text(&s.patterns)));
+            }
+        }
+    }
+    for ((bx, by, bz), layers) in d.banners.iter() {
+        out.push_str(&format!("banner {bx} {by} {bz} {}\n", patterns_text(layers)));
+    }
+    for ((bx, by, bz), table) in d.loot.iter() {
+        out.push_str(&format!("loot {bx} {by} {bz} {table}\n"));
+    }
+    for ((bx, by, bz), lines) in d.signs.iter() {
+        let text: Vec<String> = lines.iter().map(|l| escape(l)).collect();
+        out.push_str(&format!("sign {bx} {by} {bz} {}\n", text.join("\u{1f}")));
+    }
+    for ((bx, by, bz), s) in d.edits.iter() {
+        out.push_str(&format!("{bx} {by} {bz} {s}\n"));
+    }
 }
 
 /// Patterns written as "stripe_top:red,cross:blue" ("-" for none).

@@ -424,6 +424,7 @@ impl Session {
                     }
                     if let Some(game) = &self.game {
                         game.set_mode(mode);
+                        game.set_dimension(&name);
                     }
                     emit(Event::Joined {
                         server: self.host.clone(),
@@ -440,6 +441,7 @@ impl Session {
                     if name != self.current_dim {
                         if let Some(game) = &self.game {
                             game.reset(min_y, height);
+                            game.set_dimension(&name);
                         }
                         self.current_dim = name;
                     }

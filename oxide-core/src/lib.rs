@@ -856,6 +856,11 @@ pub unsafe extern "C" fn oxide_entity_mesh(vertices: *mut *const u8) -> u32 {
 
 /// How bright the sky is now (about 0.2 at night to 1 at noon).
 #[no_mangle]
+pub extern "C" fn oxide_dimension() -> i32 {
+    current_game().map(|g| g.dimension() as i32).unwrap_or(0)
+}
+
+#[no_mangle]
 pub extern "C" fn oxide_daylight() -> f32 {
     current_game().map(|g| g.daylight()).unwrap_or(1.0)
 }

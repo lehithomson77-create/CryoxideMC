@@ -28,6 +28,10 @@ pub struct BiomeInfo {
 pub trait StructureSource: Send + Sync {
     /// Every piece that reaches into chunk (`cx`, `cz`).
     fn pieces_for(&self, g: &Generator, cx: i32, cz: i32) -> Vec<super::structure::Piece>;
+    /// The nearest stronghold's middle (for eyes of ender).
+    fn nearest_stronghold(&self, _x: i32, _z: i32) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 /// Everything needed to build chunks, read from the game's data.

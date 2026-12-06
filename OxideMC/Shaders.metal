@@ -35,7 +35,8 @@ vertex VOut chunk_vertex(uint vid [[vertex_id]],
     // Minecraft's light curve: level / (4 - 3·level), never quite black.
     float sky = float(v.light.x) / 15.0 * u.fog.z;
     float blk = float(v.light.y) / 15.0;
-    float l = max(sky, blk);
+    // fog.w: the dimension's own glow (the Nether and the End aren't dark).
+    float l = max(max(sky, blk), u.fog.w);
     float b = 0.05 + 0.95 * (l / (4.0 - 3.0 * l));
     float3 warm = blk > sky ? float3(1.0, 0.93, 0.82) : float3(1.0);
     o.color = float4(float3(v.color.rgb) / 255.0 * b * warm, float(v.color.a) / 255.0);

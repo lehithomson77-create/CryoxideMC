@@ -55,6 +55,8 @@ uint32_t oxide_entity_mesh(const uint8_t **vertices);
 char *oxide_name_tags(float aspect);
 /// How bright the sky is now (about 0.2 at night to 1 at noon).
 float oxide_daylight(void);
+/** The dimension we're in: 0 overworld, 1 Nether, 2 End (for the sky). */
+int32_t oxide_dimension(void);
 /// Progress of the block being broken, 0..1, or -1 when not breaking.
 float oxide_break_progress(void);
 /// 1 when the crosshair is on a block, whose x, y, z go into pos[3].

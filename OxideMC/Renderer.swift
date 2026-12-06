@@ -186,12 +186,29 @@ final class Renderer: NSObject, MTKViewDelegate {
                 DispatchQueue.main.async { Engine.shared.worldReady = true }
             }
             let cols = (0..<4).map { c in SIMD4<Float>(matrix[c * 4], matrix[c * 4 + 1], matrix[c * 4 + 2], matrix[c * 4 + 3]) }
-            let daylight = oxide_daylight()
-            let sky = SIMD4<Float>(Self.sky.x * daylight, Self.sky.y * daylight, Self.sky.z * max(daylight, 0.35), 1)
+            // Each dimension has its own sky, fog and glow.
+            let dimension = oxide_dimension()
+            var daylight = oxide_daylight()
+            var sky = SIMD4<Float>(Self.sky.x * daylight, Self.sky.y * daylight, Self.sky.z * max(daylight, 0.35), 1)
+            var fogNear = Float(Self.renderDistance * 0.6), fogFar = Float(Self.renderDistance)
+            var glow: Float = 0
+            if dimension == 1 {
+                // The Nether: red haze close in, no sun.
+                sky = SIMD4<Float>(0.20, 0.03, 0.03, 1)
+                daylight = 1
+                glow = 0.32
+                fogNear = Float(Self.renderDistance * 0.2)
+                fogFar = Float(Self.renderDistance * 0.75)
+            } else if dimension == 2 {
+                // The End: a dark, still sky.
+                sky = SIMD4<Float>(0.07, 0.05, 0.09, 1)
+                daylight = 0.55
+                glow = 0.35
+            }
             view.clearColor = MTLClearColor(red: Double(sky.x), green: Double(sky.y), blue: Double(sky.z), alpha: 1)
             var uniforms = Uniforms(viewProj: simd_float4x4(columns: (cols[0], cols[1], cols[2], cols[3])),
                                     fogColor: sky,
-                                    fog: SIMD4<Float>(Float(Self.renderDistance * 0.6), Float(Self.renderDistance), daylight, 0))
+                                    fog: SIMD4<Float>(fogNear, fogFar, daylight, glow))
             let camera = SIMD3<Double>(eye[0], eye[1], eye[2])
             let limit = Self.renderDistance + 24
             var visible: [(SectionMesh, Double)] = []

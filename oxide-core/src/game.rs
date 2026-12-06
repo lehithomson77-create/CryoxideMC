@@ -45,6 +45,8 @@ pub struct Game {
     pub running: AtomicBool,
     /// The sign side the server is waiting for (front or back).
     sign_front: AtomicBool,
+    /// Which dimension we're in (0 overworld, 1 Nether, 2 End), for the sky.
+    dimension: std::sync::atomic::AtomicU8,
     pub last_tick: Mutex<Instant>,
     writer: Arc<Mutex<Writer>>,
     /// 0 survival, 1 creative, 2 adventure, 3 spectator.
@@ -80,6 +82,7 @@ impl Game {
     pub fn new(writer: Arc<Mutex<Writer>>, min_y: i32, height: i32) -> Arc<Game> {
         Arc::new(Game {
             sign_front: AtomicBool::new(true),
+            dimension: std::sync::atomic::AtomicU8::new(0),
             world: Mutex::new(World::new(min_y, height)),
             player: Mutex::new(Player::default()),
             input: Mutex::new(Input::default()),
@@ -708,6 +711,20 @@ impl Game {
         if ly == 15 {
             self.mark(cx, sy + 1, cz);
         }
+    }
+
+    /// The dimension by its game name ("minecraft:the_nether"…).
+    pub fn set_dimension(&self, name: &str) {
+        let n = match name.trim_start_matches("minecraft:") {
+            "the_nether" => 1,
+            "the_end" => 2,
+            _ => 0,
+        };
+        self.dimension.store(n, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn dimension(&self) -> u8 {
+        self.dimension.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Which side of a sign the server opened the editor for.

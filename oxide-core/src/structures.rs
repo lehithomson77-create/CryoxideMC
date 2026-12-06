@@ -552,6 +552,15 @@ fn bind_aliases(list: &[Value], r: &mut Xoroshiro, out: &mut HashMap<String, Str
 }
 
 impl StructureSource for Structures {
+    fn nearest_stronghold(&self, x: i32, z: i32) -> Option<(i32, i32)> {
+        self.sets
+            .iter()
+            .filter_map(|s| s.rings.as_ref())
+            .flatten()
+            .map(|&(cx, cz)| (cx * 16 + 8, cz * 16 + 8))
+            .min_by_key(|&(bx, bz)| ((bx - x) as i64).pow(2) + ((bz - z) as i64).pow(2))
+    }
+
     fn pieces_for(&self, g: &Generator, cx: i32, cz: i32) -> Vec<Piece> {
         let mut out = Vec::new();
         let chunk = crate::world::gen::structure::Bounds { min: [cx * 16, i32::MIN / 2, cz * 16], max: [cx * 16 + 15, i32::MAX / 2, cz * 16 + 15] };
