@@ -147,6 +147,8 @@ struct InventoryScreen: View {
     @State private var dragStart: CGPoint?
     @State private var shift = false
     @State private var selected: Int?
+    /// The slot a game controller is on.
+    @State private var padSlot: Int?
 
     private let cell: CGFloat = 40
     private var inv: InventoryState { engine.inventory }
@@ -175,6 +177,20 @@ struct InventoryScreen: View {
 
                 if cursorMode { cursorLayer(in: geo) }
 
+                // A game controller's slot, and what it's holding.
+                if let slot = padSlot, let f = frames[slot] {
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(Color.yellow, lineWidth: 3)
+                        .frame(width: f.width + 6, height: f.height + 6)
+                        .position(x: f.midX, y: f.midY)
+                        .allowsHitTesting(false)
+                    if let carried = inv.carried {
+                        ItemView(item: carried, size: 32)
+                            .position(x: f.maxX + 4, y: f.maxY + 4)
+                            .allowsHitTesting(false)
+                    }
+                }
+
                 if !cursorMode, let carried = inv.carried {
                     ItemView(item: carried, size: 40)
                         .position(x: geo.size.width - 60, y: 60)
@@ -182,6 +198,46 @@ struct InventoryScreen: View {
                 }
             }
             .coordinateSpace(name: "inv")
+            .onReceive(NotificationCenter.default.publisher(for: .inventoryPad)) { note in
+                guard let action = note.object as? PadAction else { return }
+                pad(action)
+            }
+        }
+    }
+
+    /// A game controller in the inventory: move between slots, pick up and
+    /// put down, split, move a whole stack across.
+    private func pad(_ action: PadAction) {
+        switch action {
+        case .move(let dx, let dy):
+            guard let from = padSlot.flatMap({ frames[$0] }) else {
+                // Start on the first hotbar slot (or any slot).
+                padSlot = frames.keys.sorted().last.map { max($0 - 8, 0) }
+                if padSlot.map({ frames[$0] == nil }) ?? true { padSlot = frames.keys.min() }
+                selected = padSlot
+                return
+            }
+            let c = CGPoint(x: from.midX, y: from.midY)
+            let best = frames.filter { $0.key != padSlot }.compactMap { (key, f) -> (Int, CGFloat)? in
+                let ox = f.midX - c.x, oy = f.midY - c.y
+                let along = ox * CGFloat(dx) + oy * CGFloat(dy)
+                guard along > 4 else { return nil }
+                let across = abs(ox * CGFloat(dy)) + abs(oy * CGFloat(dx))
+                return (key, along + across * 2.5)
+            }.min { $0.1 < $1.1 }
+            if let best {
+                padSlot = best.0
+                selected = best.0
+            }
+        case .press(let right):
+            if let s = padSlot { press(s, right: right) } else if inv.carried != nil { engine.click(slot: -999, button: right ? 1 : 0, mode: 0) }
+        case .quickMove:
+            if let s = padSlot {
+                engine.click(slot: s, button: 0, mode: 1)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        case .drop:
+            if let s = padSlot { engine.click(slot: s, button: 0, mode: 4) }
         }
     }
 
@@ -427,4 +483,17 @@ struct CookArrow: View {
         .font(.system(size: 22, weight: .bold))
         .accessibilityLabel("Cooking \(Int(max(amount, 0) * 100)) percent")
     }
+}
+
+
+/// What a game controller does in the inventory.
+enum PadAction {
+    case move(Int, Int)
+    case press(right: Bool)
+    case quickMove
+    case drop
+}
+
+extension Notification.Name {
+    static let inventoryPad = Notification.Name("OxideMCInventoryPad")
 }

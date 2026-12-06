@@ -9,7 +9,10 @@ import SwiftUI
 /// A jumps, B sneaks (toggle), right trigger breaks / attacks, left trigger
 /// places / uses, bumpers and d-pad left/right change the hotbar slot,
 /// Y opens the inventory, X drops the held item, d-pad up flies, d-pad down
-/// opens chat, Menu pauses.
+/// opens chat, Menu pauses. In the inventory: the d-pad or left stick moves
+/// between slots, A picks up / puts down, X takes half (or puts one), the
+/// right bumper moves a whole stack across, the left bumper throws it out,
+/// B or Y closes.
 ///
 /// Keyboard: WASD, Space, Shift (sneak), Control (sprint), 1–9, E, Q, T,
 /// Escape. Mouse: move to look, left button breaks, right button places.
@@ -30,6 +33,8 @@ final class Gamepad: ObservableObject {
     private var useRepeat: CFTimeInterval = 0
     private var pressed: Set<String> = []
     private var mouseDelta = (x: Float(0), y: Float(0))
+    private var padRepeat: CFTimeInterval = 0
+    private var padHeld = false
 
     private init() {
         let center = NotificationCenter.default
@@ -98,7 +103,13 @@ final class Gamepad: ObservableObject {
         var active = false
         let speed = Float(UserDefaults.standard.object(forKey: "lookSensitivity") as? Double ?? 1.0)
 
-        if let pad = GCController.current?.extendedGamepad ?? GCController.controllers().first?.extendedGamepad {
+        let pad = GCController.current?.extendedGamepad ?? GCController.controllers().first?.extendedGamepad
+        if engine.inventoryOpen, let pad {
+            inventory(pad, now: l.timestamp)
+            if attackHeld { oxide_action(2); attackHeld = false }
+            return
+        }
+        if let pad {
             active = true
             forward = dead(pad.leftThumbstick.yAxis.value)
             strafe = dead(pad.leftThumbstick.xAxis.value)
@@ -193,6 +204,38 @@ final class Gamepad: ObservableObject {
             oxide_input(forward, strafe, jump ? 1 : 0, sneakOn ? 1 : 0, sprintOn ? 1 : 0)
             lastInput = input
             driving = forward != 0 || strafe != 0 || jump || sneakOn || sprintOn
+        }
+    }
+
+    /// The controller while the inventory is open.
+    private func inventory(_ pad: GCExtendedGamepad, now: CFTimeInterval) {
+        let post = { (a: PadAction) in NotificationCenter.default.post(name: .inventoryPad, object: a) }
+        let lx = pad.leftThumbstick.xAxis.value, ly = pad.leftThumbstick.yAxis.value
+        var dx = 0, dy = 0
+        if pad.dpad.left.isPressed || lx < -0.5 { dx = -1 }
+        if pad.dpad.right.isPressed || lx > 0.5 { dx = 1 }
+        if pad.dpad.up.isPressed || ly > 0.5 { dy = -1 }
+        if pad.dpad.down.isPressed || ly < -0.5 { dy = 1 }
+        if dx != 0 || dy != 0 {
+            // Once, then repeating while held.
+            if !padHeld || now - padRepeat > 0.18 {
+                post(.move(dx, dy))
+                padRepeat = now + (padHeld ? 0 : 0.2)
+                padHeld = true
+            }
+        } else {
+            padHeld = false
+        }
+        edge("ia", pad.buttonA.isPressed) { post(.press(right: false)) }
+        edge("ix", pad.buttonX.isPressed) { post(.press(right: true)) }
+        edge("irb", pad.rightShoulder.isPressed) { post(.quickMove) }
+        edge("ilb", pad.leftShoulder.isPressed) { post(.drop) }
+        edge("ib", pad.buttonB.isPressed) { Engine.shared.closeWindow() }
+        edge("y", pad.buttonY.isPressed) { Engine.shared.closeWindow() }
+        edge("menu", pad.buttonMenu.isPressed) { Engine.shared.closeWindow() }
+        // Don't let these count as presses once the inventory closes.
+        for key in ["b", "x", "lb", "rb"] where ["b": pad.buttonB, "x": pad.buttonX, "lb": pad.leftShoulder, "rb": pad.rightShoulder][key]?.isPressed == true {
+            pressed.insert(key)
         }
     }
 
