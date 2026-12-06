@@ -333,10 +333,15 @@ pub struct LocalWorld {
     next_id: AtomicI32,
     dice: Mutex<Dice>,
     /// The game's own world generation (None: OxideMC's simple one).
-    gen: Option<Arc<crate::world::gen::chunk::Generator>>,
+    gen: Mutex<Option<Arc<crate::world::gen::chunk::Generator>>>,
 }
 
 impl LocalWorld {
+    /// The world generation in use (this dimension's).
+    fn gen(&self) -> Option<Arc<crate::world::gen::chunk::Generator>> {
+        self.gen.lock().ok().and_then(|g| g.clone())
+    }
+
     fn roll(&self) -> f64 {
         self.dice.lock().map(|mut d| d.unit()).unwrap_or(0.5)
     }
@@ -350,7 +355,7 @@ impl LocalWorld {
             "seed {}\nmode {}\ngen {}\nplayer {x} {y} {z} {yaw} {pitch}\nhealth {health}\nfood {} {}\ntime {}\n",
             self.seed,
             if self.survival { "survival" } else { "creative" },
-            if self.gen.is_some() { "vanilla" } else { "classic" },
+            if self.gen().is_some() { "vanilla" } else { "classic" },
             h.food,
             h.saturation,
             game.day_time() as i64,
@@ -2492,7 +2497,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
         open_box: Mutex::new(None),
         next_id: AtomicI32::new(1_000_000),
         dice: Mutex::new(Dice(seed | 1)),
-        gen,
+        gen: Mutex::new(gen),
     });
     let writer = Arc::new(Mutex::new(crate::conn::Writer::local()));
     let game = Game::new(writer, terrain::MIN_Y, terrain::HEIGHT);
@@ -2590,30 +2595,35 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                 }
             }
             wanted.sort_by_key(|&(x, z)| (x - px).abs().max((z - pz).abs()));
+            let workers = thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 6);
             let missing: Vec<(i32, i32)> = {
                 let loaded = world.loaded.lock().map(|l| l.clone()).unwrap_or_default();
-                wanted.into_iter().filter(|c| !loaded.contains(c)).take(4).collect()
+                wanted.into_iter().filter(|c| !loaded.contains(c)).take(workers).collect()
             };
-            for (cx, cz) in &missing {
-                match &world.gen {
-                    Some(g) => {
-                        let (sections, chests) = g.generate_with_loot(*cx, *cz);
-                        game.load_chunk(*cx, *cz, sections, None);
-                        if !chests.is_empty() {
-                            let opened = world.containers.lock().map(|c| c.keys().copied().collect::<HashSet<_>>()).unwrap_or_default();
-                            let edited = world.edits.lock().map(|e| e.keys().copied().collect::<HashSet<_>>()).unwrap_or_default();
-                            if let Ok(mut l) = world.loot.lock() {
-                                for (pos, table) in chests {
-                                    if !opened.contains(&pos) && !edited.contains(&pos) {
-                                        l.entry(pos).or_insert(table);
-                                    }
-                                }
+            // Make the chunks on several threads at once (the slow part).
+            type Made = (Vec<Option<crate::world::chunk::Section>>, Option<crate::world::chunk::LightData>, Vec<((i32, i32, i32), String)>);
+            let gen = world.gen();
+            let made: Vec<Made> = match &gen {
+                Some(g) => thread::scope(|scope| {
+                    let jobs: Vec<_> = missing.iter().map(|&(cx, cz)| scope.spawn(move || g.generate_with_loot(cx, cz))).collect();
+                    jobs.into_iter().map(|j| j.join().map(|(s, l)| (s, None, l)).unwrap_or_else(|_| (Vec::new(), None, Vec::new()))).collect()
+                }),
+                None => missing.iter().map(|&(cx, cz)| {
+                    let (s, l) = terrain::generate(world.seed, cx, cz);
+                    (s, Some(l), Vec::new())
+                }).collect(),
+            };
+            for ((cx, cz), (sections, light0, chests)) in missing.iter().zip(made) {
+                game.load_chunk(*cx, *cz, sections, light0);
+                if !chests.is_empty() {
+                    let opened = world.containers.lock().map(|c| c.keys().copied().collect::<HashSet<_>>()).unwrap_or_default();
+                    let edited = world.edits.lock().map(|e| e.keys().copied().collect::<HashSet<_>>()).unwrap_or_default();
+                    if let Ok(mut l) = world.loot.lock() {
+                        for (pos, table) in chests {
+                            if !opened.contains(&pos) && !edited.contains(&pos) {
+                                l.entry(pos).or_insert(table);
                             }
                         }
-                    }
-                    None => {
-                        let (sections, light) = terrain::generate(world.seed, *cx, *cz);
-                        game.load_chunk(*cx, *cz, sections, Some(light));
                     }
                 }
                 // Put back the player's changes in this chunk.

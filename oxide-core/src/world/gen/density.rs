@@ -361,7 +361,34 @@ pub fn build_grid(root: &[D], cx: i32, cz: i32, min_y: i32, height: i32, cell_w:
 }
 
 /// The End's floating islands (from the game's described formula).
+/// The End's islands at a column. It only changes every 8 blocks and is
+/// slow to work out, so recent answers are kept.
 fn end_islands(x: i32, z: i32) -> f64 {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static SEEN: RefCell<HashMap<(i32, i32), f64>> = RefCell::new(HashMap::new());
+    }
+    let key = (x / 8, z / 8);
+    if let Some(v) = SEEN.with(|m| m.borrow().get(&key).copied()) {
+        return v;
+    }
+    let v = end_islands_uncached(x, z);
+    SEEN.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 65536 {
+            m.clear();
+        }
+        m.insert(key, v);
+    });
+    v
+}
+
+pub fn end_islands_at(x: i32, z: i32) -> f64 {
+    end_islands(x, z)
+}
+
+fn end_islands_uncached(x: i32, z: i32) -> f64 {
     let (i, j) = (x / 8, z / 8);
     let k = i / 2;
     let l = j / 2;
