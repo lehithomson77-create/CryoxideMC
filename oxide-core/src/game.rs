@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::conn::Writer;
+use crate::inventory::Inventory;
 use crate::proto::packets as p;
 use crate::world::chunk::{Section, World};
 use crate::world::interact::{break_ticks, look_vector, raycast, Hit};
@@ -53,6 +54,7 @@ pub struct Game {
     /// Creative breaks one block per press, then waits a moment.
     break_cooldown: Mutex<u32>,
     models: Mutex<Option<Arc<ModelSet>>>,
+    pub inventory: Mutex<Inventory>,
 }
 
 impl Game {
@@ -72,7 +74,53 @@ impl Game {
             breaking: Mutex::new(None),
             break_cooldown: Mutex::new(0),
             models: Mutex::new(crate::assets::current_models()),
+            inventory: Mutex::new(Inventory::default()),
         })
+    }
+
+    /// Tells the app what's in the inventory now.
+    pub fn emit_inventory(&self) {
+        if let Ok(inv) = self.inventory.lock() {
+            crate::emit(crate::Event::Inventory { view: inv.view() });
+        }
+    }
+
+    /// A click in the open window (or the player's inventory).
+    pub fn click(&self, slot: i16, button: i8, mode: i32) {
+        let packet = {
+            let Ok(inv) = self.inventory.lock() else { return };
+            let (window, state) = inv.click_target();
+            crate::proto::items::container_click(
+                crate::proto::ids::play_sb::CONTAINER_CLICK,
+                window,
+                state,
+                slot,
+                button,
+                mode,
+                inv.carried.as_ref(),
+            )
+        };
+        self.send(&packet);
+    }
+
+    /// Closes the open container (or the player's own inventory screen).
+    pub fn close_window(&self) {
+        let window = {
+            let Ok(mut inv) = self.inventory.lock() else { return };
+            let id = inv.open.as_ref().map(|w| w.id).unwrap_or(0);
+            inv.close();
+            id
+        };
+        let mut b = crate::proto::wire::packet(crate::proto::ids::play_sb::CONTAINER_CLOSE);
+        crate::proto::wire::write_varint(&mut b, window);
+        self.send(&b);
+        self.emit_inventory();
+    }
+
+    /// Drops the held item (one, or the whole stack).
+    pub fn drop_held(&self, all: bool) {
+        let seq = self.next_sequence();
+        self.send(&p::player_action(if all { 3 } else { 4 }, 0, 0, 0, 0, seq));
     }
 
     pub fn set_mode(&self, mode: u8) {

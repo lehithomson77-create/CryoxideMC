@@ -399,7 +399,8 @@ impl Session {
         loop {
             let packet = self.inbound.read_packet()?;
             let mut r = Reader::new(&packet);
-            match r.varint()? {
+            let id = r.varint()?;
+            match id {
                 play_cb::KEEP_ALIVE => {
                     let v = r.i64()?;
                     self.send(&p::keep_alive(play_sb::KEEP_ALIVE, v))?;
@@ -510,8 +511,40 @@ impl Session {
                     emit(Event::HeldSlot { slot });
                 }
                 play_cb::CHUNK_BATCH_FINISHED => {
-                    // We don't draw the world yet, so ask for chunks slowly.
-                    self.send(&p::chunk_batch_received(1.0))?;
+                    // How many chunks a tick we can take: plenty, meshing
+                    // runs on its own thread.
+                    self.send(&p::chunk_batch_received(25.0))?;
+                }
+                play_cb::CONTAINER_SET_CONTENT
+                | play_cb::CONTAINER_SET_SLOT
+                | play_cb::SET_CURSOR_ITEM
+                | play_cb::SET_PLAYER_INVENTORY
+                | play_cb::OPEN_SCREEN
+                | play_cb::CONTAINER_CLOSE => {
+                    if let Some(game) = &self.game {
+                        let opened = id == play_cb::OPEN_SCREEN;
+                        {
+                            let Ok(mut inv) = game.inventory.lock() else { continue };
+                            // A slot we can't read yet leaves that slot as it was.
+                            let _ = match id {
+                                play_cb::CONTAINER_SET_CONTENT => inv.read_content(&mut r),
+                                play_cb::CONTAINER_SET_SLOT => inv.read_slot_update(&mut r),
+                                play_cb::SET_CURSOR_ITEM => inv.read_cursor(&mut r),
+                                play_cb::SET_PLAYER_INVENTORY => inv.read_player_slot(&mut r),
+                                play_cb::OPEN_SCREEN => inv.read_open(&mut r),
+                                _ => {
+                                    inv.close();
+                                    Ok(())
+                                }
+                            };
+                        }
+                        game.emit_inventory();
+                        if opened {
+                            emit(Event::OpenScreen {});
+                        } else if id == play_cb::CONTAINER_CLOSE {
+                            emit(Event::CloseScreen {});
+                        }
+                    }
                 }
                 play_cb::SYSTEM_CHAT => {
                     let line = p::read_system_chat(&mut r)?;

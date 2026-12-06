@@ -19,12 +19,18 @@ WANT = {
     ("game", "serverbound"): ["accept_teleportation", "chat_ack", "chat_command", "chat", "chunk_batch_received",
                               "client_information", "configuration_acknowledged", "cookie_response", "keep_alive",
                               "player_loaded", "pong", "resource_pack", "move_player_pos_rot", "player_input",
-                              "client_tick_end", "set_carried_item", "player_action", "use_item_on", "punch"],
+                              "client_tick_end", "set_carried_item", "player_action", "use_item_on", "punch",
+                              "container_click", "container_close", "attack", "player_abilities", "player_command"],
     ("game", "clientbound"): ["chunk_batch_finished", "cookie_request", "disconnect", "disguised_chat", "keep_alive",
                               "login", "ping", "player_chat", "player_position", "resource_pack_push",
                               "start_configuration", "system_chat", "level_chunk_with_light", "forget_level_chunk",
                               "block_update", "section_blocks_update", "respawn", "set_health", "set_held_slot",
-                              "game_event"],
+                              "game_event", "container_set_content", "container_set_slot", "set_cursor_item",
+                              "set_player_inventory", "open_screen", "container_close", "light_update", "add_entity",
+                              "remove_entities", "move_entity_pos", "move_entity_pos_rot", "move_entity_rot",
+                              "entity_position_sync", "teleport_entity", "rotate_head", "set_entity_motion",
+                              "player_abilities", "player_info_update", "set_time", "sound", "sound_entity",
+                              "set_equipment", "animate"],
 }
 MODS = {"login": "login", "configuration": "config", "game": "play"}
 

@@ -66,6 +66,11 @@ pub mod play_sb {
     pub const PLAYER_ACTION: i32 = 0x29;
     pub const USE_ITEM_ON: i32 = 0x42;
     pub const PUNCH: i32 = 0x2e;
+    pub const CONTAINER_CLICK: i32 = 0x12;
+    pub const CONTAINER_CLOSE: i32 = 0x13;
+    pub const ATTACK: i32 = 0x01;
+    pub const PLAYER_ABILITIES: i32 = 0x28;
+    pub const PLAYER_COMMAND: i32 = 0x2a;
 }
 
 pub mod play_cb {
@@ -89,4 +94,27 @@ pub mod play_cb {
     pub const SET_HEALTH: i32 = 0x6a;
     pub const SET_HELD_SLOT: i32 = 0x6b;
     pub const GAME_EVENT: i32 = 0x27;
+    pub const CONTAINER_SET_CONTENT: i32 = 0x12;
+    pub const CONTAINER_SET_SLOT: i32 = 0x14;
+    pub const SET_CURSOR_ITEM: i32 = 0x62;
+    pub const SET_PLAYER_INVENTORY: i32 = 0x6e;
+    pub const OPEN_SCREEN: i32 = 0x3c;
+    pub const CONTAINER_CLOSE: i32 = 0x11;
+    pub const LIGHT_UPDATE: i32 = 0x31;
+    pub const ADD_ENTITY: i32 = 0x01;
+    pub const REMOVE_ENTITIES: i32 = 0x4e;
+    pub const MOVE_ENTITY_POS: i32 = 0x36;
+    pub const MOVE_ENTITY_POS_ROT: i32 = 0x37;
+    pub const MOVE_ENTITY_ROT: i32 = 0x39;
+    pub const ENTITY_POSITION_SYNC: i32 = 0x23;
+    pub const TELEPORT_ENTITY: i32 = 0x80;
+    pub const ROTATE_HEAD: i32 = 0x55;
+    pub const SET_ENTITY_MOTION: i32 = 0x67;
+    pub const PLAYER_ABILITIES: i32 = 0x41;
+    pub const PLAYER_INFO_UPDATE: i32 = 0x47;
+    pub const SET_TIME: i32 = 0x73;
+    pub const SOUND: i32 = 0x77;
+    pub const SOUND_ENTITY: i32 = 0x76;
+    pub const SET_EQUIPMENT: i32 = 0x68;
+    pub const ANIMATE: i32 = 0x02;
 }

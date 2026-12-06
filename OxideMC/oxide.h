@@ -41,6 +41,9 @@ void oxide_select_slot(int32_t slot);
 /// Returns the current version (0: none yet); fills the out values only when
 /// it is newer than `known`. The pixels stay valid until the next call.
 uint64_t oxide_atlas(uint64_t known, uint32_t *width, uint32_t *height, const uint8_t **pixels);
+/// The item icon atlas (RGBA; 32×32 icons in item-id order, `columns` per
+/// row), or NULL before the game's files are loaded. Valid until the next call.
+const uint8_t *oxide_item_atlas(uint32_t *width, uint32_t *height, uint32_t *columns);
 /// 1: finger down to break (hold), 2: finger lifted, 3: tap to use/place.
 void oxide_action(int32_t kind);
 /// Progress of the block being broken, 0..1, or -1 when not breaking.

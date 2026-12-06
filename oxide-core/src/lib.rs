@@ -21,6 +21,7 @@ mod auth;
 mod conn;
 mod crypto;
 mod game;
+mod inventory;
 mod json_text;
 pub mod proto;
 mod session;
@@ -40,6 +41,15 @@ pub enum Event {
     Disconnected { reason: String },
     Health { health: f32, food: i32 },
     HeldSlot { slot: i32 },
+    /// What's in the inventory and any open container.
+    Inventory {
+        #[serde(flatten)]
+        view: inventory::InventoryView,
+    },
+    /// The server opened a container: show the inventory screen.
+    OpenScreen {},
+    /// The server closed it.
+    CloseScreen {},
     /// The game's textures: "downloading", "loading", "ready" or "error".
     Assets { state: String, progress: f32, message: String },
 }
@@ -67,6 +77,19 @@ enum Command {
     },
     AcceptCodeOfConduct,
     Disconnect,
+    /// A click in the inventory screen: `mode` 0 click (button 0 left, 1
+    /// right), 1 shift-click, 2 swap with hotbar `button`, 4 drop.
+    Click {
+        slot: i16,
+        button: i8,
+        mode: i32,
+    },
+    CloseWindow,
+    /// Opening the player's own inventory (nothing to tell the server).
+    OpenInventory,
+    Drop {
+        all: bool,
+    },
     /// Where OxideMC keeps downloaded game files (the app's own folder).
     SetDataDir {
         path: String,
@@ -206,6 +229,26 @@ fn handle(command: Command) {
             }
         }
         Command::Disconnect => disconnect_current(),
+        Command::Click { slot, button, mode } => {
+            if let Some(g) = current_game() {
+                g.click(slot, button, mode);
+            }
+        }
+        Command::CloseWindow => {
+            if let Some(g) = current_game() {
+                g.close_window();
+            }
+        }
+        Command::OpenInventory => {
+            if let Some(g) = current_game() {
+                g.emit_inventory();
+            }
+        }
+        Command::Drop { all } => {
+            if let Some(g) = current_game() {
+                g.drop_held(all);
+            }
+        }
         Command::SetDataDir { path } => {
             assets::set_data_dir(path.into());
             // Already downloaded on an earlier sign-in: load it now.
@@ -420,6 +463,29 @@ pub unsafe extern "C" fn oxide_atlas(known: u64, width: *mut u32, height: *mut u
         *l = Some(atlas);
     }
     version
+}
+
+/// The item icon atlas (RGBA, 32×32 icons in item-id order, `columns`
+/// per row), or NULL before the game's files are loaded. Valid until the
+/// next call. Its version is the block atlas's.
+///
+/// # Safety
+/// The out pointers must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn oxide_item_atlas(width: *mut u32, height: *mut u32, columns: *mut u32) -> *const u8 {
+    static LENT: Mutex<Option<Arc<assets::ItemAtlas>>> = Mutex::new(None);
+    let Some(a) = assets::item_atlas() else { return std::ptr::null() };
+    if width.is_null() || height.is_null() || columns.is_null() {
+        return std::ptr::null();
+    }
+    *width = a.width;
+    *height = a.height;
+    *columns = a.columns;
+    let ptr = a.pixels.as_ptr();
+    if let Ok(mut l) = LENT.lock() {
+        *l = Some(a);
+    }
+    ptr
 }
 
 /// Hands: 1 finger down to break (hold), 2 finger lifted, 3 tap to use or

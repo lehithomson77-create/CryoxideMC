@@ -31,6 +31,7 @@ pub struct Atlas {
 static DATA_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static MODELS: Mutex<Option<Arc<ModelSet>>> = Mutex::new(None);
 static ATLAS: Mutex<Option<Arc<Atlas>>> = Mutex::new(None);
+static ITEM_ATLAS: Mutex<Option<Arc<ItemAtlas>>> = Mutex::new(None);
 static ATLAS_VERSION: AtomicU64 = AtomicU64::new(0);
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -47,6 +48,10 @@ pub fn current_models() -> Option<Arc<ModelSet>> {
 /// The atlas and a number that changes whenever it does (0: none yet).
 pub fn atlas() -> (u64, Option<Arc<Atlas>>) {
     (ATLAS_VERSION.load(Ordering::SeqCst), ATLAS.lock().ok().and_then(|a| a.clone()))
+}
+
+pub fn item_atlas() -> Option<Arc<ItemAtlas>> {
+    ITEM_ATLAS.lock().ok().and_then(|a| a.clone())
 }
 
 fn status(state: &str, progress: f32, message: &str) {
@@ -93,7 +98,10 @@ fn load(may_download: bool) -> Result<bool, String> {
             return Err(e);
         }
     };
-    let (set, atlas) = build(&zip)?;
+    let (set, atlas, items) = build(&zip)?;
+    if let Ok(mut i) = ITEM_ATLAS.lock() {
+        *i = Some(Arc::new(items));
+    }
     let set = Arc::new(set);
     if let Ok(mut a) = ATLAS.lock() {
         *a = Some(Arc::new(atlas));
@@ -474,41 +482,45 @@ impl<'z> Builder<'z> {
         b
     }
 
+    /// Reads a texture as one 16×16 tile (first frame of an animation).
+    fn load_tile(&self, id: &str) -> Option<([u8; 1024], Alpha)> {
+        let img = self.zip.read(&format!("assets/minecraft/textures/{}.png", short(id))).and_then(|d| decode_png(&d).ok())?;
+        let side = img.width.min(img.height).max(1);
+        let mut tile = [0u8; 1024];
+        let mut partial = 0;
+        let mut clear = 0;
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let sx = x * side / 16;
+                let sy = y * side / 16;
+                let si = ((sy * img.width + sx) * 4) as usize;
+                let di = ((y * 16 + x) * 4) as usize;
+                tile[di..di + 4].copy_from_slice(&img.rgba[si..si + 4]);
+                match tile[di + 3] {
+                    0 => clear += 1,
+                    255 => {}
+                    _ => partial += 1,
+                }
+            }
+        }
+        let alpha = if partial > 16 {
+            Alpha::Translucent
+        } else if clear + partial > 0 {
+            Alpha::Cutout
+        } else {
+            Alpha::Opaque
+        };
+        Some((tile, alpha))
+    }
+
     /// The atlas slot of a texture, loading it the first time.
     fn slot(&mut self, id: &str) -> u16 {
         let key = short(id).to_string();
         if let Some(&s) = self.slots.get(&key) {
             return s;
         }
-        let slot = match self.zip.read(&format!("assets/minecraft/textures/{key}.png")).and_then(|d| decode_png(&d).ok()) {
-            Some(img) if self.tiles.len() < u16::MAX as usize => {
-                // Animated textures are frames stacked downwards: take the
-                // first. Then fit it to 16×16.
-                let side = img.width.min(img.height).max(1);
-                let mut tile = [0u8; 1024];
-                let mut partial = 0;
-                let mut clear = 0;
-                for y in 0..16u32 {
-                    for x in 0..16u32 {
-                        let sx = x * side / 16;
-                        let sy = y * side / 16;
-                        let si = ((sy * img.width + sx) * 4) as usize;
-                        let di = ((y * 16 + x) * 4) as usize;
-                        tile[di..di + 4].copy_from_slice(&img.rgba[si..si + 4]);
-                        match tile[di + 3] {
-                            0 => clear += 1,
-                            255 => {}
-                            _ => partial += 1,
-                        }
-                    }
-                }
-                let alpha = if partial > 16 {
-                    Alpha::Translucent
-                } else if clear + partial > 0 {
-                    Alpha::Cutout
-                } else {
-                    Alpha::Opaque
-                };
+        let slot = match self.load_tile(&key) {
+            Some((tile, alpha)) if self.tiles.len() < u16::MAX as usize => {
                 self.tiles.push(tile);
                 self.tile_alpha.push(alpha);
                 (self.tiles.len() - 1) as u16
@@ -544,10 +556,10 @@ impl<'z> Builder<'z> {
         made
     }
 
-    fn make_model(&mut self, id: &str) -> Option<(Arc<Vec<Element>>, Alpha)> {
-        // Child first, then each parent.
+    /// A model and its parents (child first), and their textures merged.
+    fn chain(&mut self, id: &str) -> (Vec<Value>, HashMap<String, String>) {
         let mut chain = Vec::new();
-        let mut next = Some(id.to_string());
+        let mut next = Some(short(id).to_string());
         while let Some(name) = next.take() {
             if chain.len() > 16 || name.starts_with("builtin/") {
                 break;
@@ -566,6 +578,11 @@ impl<'z> Builder<'z> {
                 }
             }
         }
+        (chain, textures)
+    }
+
+    fn make_model(&mut self, id: &str) -> Option<(Arc<Vec<Element>>, Alpha)> {
+        let (chain, textures) = self.chain(id);
         let resolve = |name: &str| -> Option<String> {
             let mut cur = name.to_string();
             for _ in 0..10 {
@@ -652,6 +669,102 @@ impl<'z> Builder<'z> {
     }
 }
 
+/// The model an item shows in the inventory, from its item definition
+/// (the first plain model inside it), with its tints.
+fn item_model(def: &Value) -> Option<(String, Vec<[u8; 3]>)> {
+    fn find(v: &Value) -> Option<&Value> {
+        match v {
+            Value::Object(m) => {
+                let plain = m.get("type").and_then(|t| t.as_str()).map(|t| short(t) == "model").unwrap_or(false);
+                if plain && m.get("model").and_then(|x| x.as_str()).is_some() {
+                    return Some(v);
+                }
+                m.values().find_map(find)
+            }
+            Value::Array(a) => a.iter().find_map(find),
+            _ => None,
+        }
+    }
+    let m = find(def.get("model")?)?;
+    let tints = m
+        .get("tints")
+        .and_then(|t| t.as_array())
+        .map(|ts| {
+            ts.iter()
+                .map(|t| {
+                    let rgb = |c: i64| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+                    match t.get("type").and_then(|x| x.as_str()).map(short) {
+                        Some("grass") => [145, 189, 89],
+                        Some("foliage") => [72, 181, 24],
+                        Some("dye") | Some("firework") | Some("potion") | Some("map_color") | Some("team") => {
+                            rgb(t.get("default").and_then(|d| d.as_f64()).unwrap_or(-1.0) as i64)
+                        }
+                        Some("constant") => rgb(t.get("value").and_then(|d| d.as_f64()).unwrap_or(-1.0) as i64),
+                        _ => [255, 255, 255],
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((m.get("model")?.as_str()?.to_string(), tints))
+}
+
+impl<'z> Builder<'z> {
+    /// One item's inventory icon (32×32 RGBA).
+    fn icon(&mut self, item: &str) -> Vec<u8> {
+        let def = self.zip.read(&format!("assets/minecraft/items/{item}.json")).and_then(|d| serde_json::from_slice::<Value>(&d).ok());
+        let (model, tints) = def.as_ref().and_then(item_model).unwrap_or_else(|| (format!("item/{item}"), Vec::new()));
+        let tint = |i: usize| tints.get(i).copied().unwrap_or([255, 255, 255]);
+        let (chain, textures) = self.chain(&model);
+        let has_elements = chain.iter().any(|v| v.get("elements").is_some());
+        let flat = textures.contains_key("layer0") && !has_elements;
+        if flat {
+            // Flat items: the layers on top of each other, doubled in size.
+            let mut out = vec![0u8; model::ICON * model::ICON * 4];
+            for layer in 0..5 {
+                let Some(tex) = textures.get(&format!("layer{layer}")) else { break };
+                let Some((tile, _)) = self.load_tile(tex) else { continue };
+                let t = tint(layer);
+                for y in 0..model::ICON {
+                    for x in 0..model::ICON {
+                        let si = ((y / 2) * 16 + x / 2) * 4;
+                        if tile[si + 3] < 128 {
+                            continue;
+                        }
+                        let di = (y * model::ICON + x) * 4;
+                        for k in 0..3 {
+                            out[di + k] = (tile[si + k] as u32 * t[k] as u32 / 255) as u8;
+                        }
+                        out[di + 3] = 255;
+                    }
+                }
+            }
+            return out;
+        }
+        match self.model(&model) {
+            Some((elements, _)) => {
+                let quads = model::bake_local(&[Placed { elements, x: 0, y: 0 }]);
+                let tiles = &self.tiles;
+                model::render_icon(&quads, tint(0), |slot, u, v| {
+                    let tile = &tiles[(slot as usize).min(tiles.len() - 1)];
+                    let (x, y) = ((u.clamp(0.0, 15.99)) as usize, (v.clamp(0.0, 15.99)) as usize);
+                    let i = (y * 16 + x) * 4;
+                    [tile[i], tile[i + 1], tile[i + 2], tile[i + 3]]
+                })
+            }
+            None => vec![0u8; model::ICON * model::ICON * 4],
+        }
+    }
+}
+
+/// Every item's icon, in item-id order, in a grid of 32×32 tiles.
+pub struct ItemAtlas {
+    pub width: u32,
+    pub height: u32,
+    pub columns: u32,
+    pub pixels: Vec<u8>,
+}
+
 fn when_matches(cond: &Value, props: &[(&str, &str)]) -> bool {
     if let Some(Value::Array(any)) = cond.get("OR") {
         return any.iter().any(|c| when_matches(c, props));
@@ -681,7 +794,7 @@ fn variant_matches(key: &str, props: &[(&str, &str)]) -> bool {
 }
 
 /// Every block state's model, and the texture atlas.
-pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas), String> {
+pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas, ItemAtlas), String> {
     if !zip.has("assets/minecraft/blockstates/stone.json") {
         return Err("The game files have no block models".into());
     }
@@ -731,6 +844,22 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas), String> {
     }
     let water = b.slot("block/water_still");
     let lava = b.slot("block/lava_still");
+
+    // Item icons (block items may add textures, so before the atlas size).
+    let items = crate::proto::registries::ITEMS;
+    let icon_cols = 64u32;
+    let icon_rows = (items.len() as u32).div_ceil(icon_cols);
+    let iw = (icon_cols as usize) * model::ICON;
+    let mut icon_px = vec![0u8; iw * icon_rows as usize * model::ICON * 4];
+    for (i, item) in items.iter().enumerate().skip(1) {
+        let icon = b.icon(item);
+        let (col, row) = (i % icon_cols as usize, i / icon_cols as usize);
+        for y in 0..model::ICON {
+            let dst = ((row * model::ICON + y) * iw + col * model::ICON) * 4;
+            icon_px[dst..dst + model::ICON * 4].copy_from_slice(&icon[y * model::ICON * 4..(y + 1) * model::ICON * 4]);
+        }
+    }
+    let item_atlas = ItemAtlas { width: iw as u32, height: icon_rows * model::ICON as u32, columns: icon_cols, pixels: icon_px };
     let rows = (b.tiles.len() as u32).div_ceil(ATLAS_COLUMNS).max(1);
     b.atlas.height = rows * 16;
     let atlas = b.atlas;
@@ -762,6 +891,7 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas), String> {
     Ok((
         ModelSet { atlas, quads, full_opaque, translucent, water, lava },
         Atlas { width: atlas.width, height: atlas.height, pixels },
+        item_atlas,
     ))
 }
 
@@ -868,7 +998,8 @@ mod tests {
         ]);
         let z = Zip::parse(&jar).unwrap();
         assert!(!z.has("data/ignored.txt"));
-        let (set, atlas) = build(&z).unwrap();
+        let (set, atlas, items) = build(&z).unwrap();
+        assert_eq!(items.width, 64 * 32);
         assert_eq!(set.quads(1).len(), 6);
         assert!(set.is_full_opaque(1));
         assert!(!set.is_full_opaque(0));

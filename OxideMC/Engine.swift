@@ -36,6 +36,11 @@ final class Engine: ObservableObject {
     @Published var health: Float = 20
     @Published var food = 20
     @Published var heldSlot = 0
+    @Published var inventory = InventoryState()
+    @Published var hotbar: [SlotItem?] = Array(repeating: nil, count: 9)
+    @Published var inventoryOpen = false
+    /// Bumped when item icons arrive, so views redraw.
+    @Published var iconsVersion: UInt64 = 0
     /// The game's textures: "", "downloading", "loading", "ready" or "error".
     @Published var assetsState = ""
     @Published var assetsProgress: Float = 0
@@ -126,6 +131,9 @@ final class Engine: ObservableObject {
         health = 20
         food = 20
         heldSlot = 0
+        hotbar = Array(repeating: nil, count: 9)
+        inventory = InventoryState()
+        inventoryOpen = false
         connecting = true
         var cmd: [String: Any] = ["cmd": "connect", "host": host, "port": Int(port)]
         if let name = offlineName { cmd["offline_name"] = name }
@@ -150,6 +158,24 @@ final class Engine: ObservableObject {
         worldReady = false
     }
 
+    func openInventory() {
+        inventoryOpen = true
+        send(["cmd": "open_inventory"])
+    }
+
+    func closeWindow() {
+        inventoryOpen = false
+        send(["cmd": "close_window"])
+    }
+
+    func click(slot: Int, button: Int, mode: Int) {
+        send(["cmd": "click", "slot": slot, "button": button, "mode": mode])
+    }
+
+    func drop(all: Bool) {
+        send(["cmd": "drop", "all": all])
+    }
+
     func selectSlot(_ slot: Int) {
         heldSlot = slot
         oxide_select_slot(Int32(slot))
@@ -158,6 +184,7 @@ final class Engine: ObservableObject {
     // MARK: Events
 
     private func drain() {
+        if ItemIcons.shared.refresh() { iconsVersion = ItemIcons.shared.version }
         while let p = oxide_poll() {
             let json = String(cString: p)
             oxide_free(p)
@@ -208,6 +235,20 @@ final class Engine: ObservableObject {
             food = (event["food"] as? NSNumber)?.intValue ?? food
         case "held_slot":
             heldSlot = (event["slot"] as? NSNumber)?.intValue ?? heldSlot
+        case "inventory":
+            var state = InventoryState()
+            state.window = (event["window"] as? NSNumber)?.intValue ?? 0
+            state.menu = text("menu")
+            state.title = text("title")
+            state.slots = (event["slots"] as? [Any] ?? []).map { SlotItem($0) }
+            state.carried = SlotItem(event["carried"])
+            inventory = state
+            let bar = (event["hotbar"] as? [Any] ?? []).map { SlotItem($0) }
+            if bar.count == 9 { hotbar = bar }
+        case "open_screen":
+            inventoryOpen = true
+        case "close_screen":
+            inventoryOpen = false
         case "assets":
             assetsState = text("state")
             assetsProgress = (event["progress"] as? NSNumber)?.floatValue ?? 0

@@ -197,8 +197,20 @@ fn place_dir(d: Dir, x: u16, y: u16) -> Dir {
     Dir::from_vector(turn_y(turn_x(d.vector(), x / 90), y / 90))
 }
 
-/// Bakes placed models into quads.
-pub fn bake(models: &[Placed], atlas: &AtlasLayout) -> Vec<Quad> {
+/// A quad before atlas placement: corners in block space (0..1), texture
+/// coordinates inside its own 16×16 texture, and the texture's slot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalQuad {
+    pub pos: [[f32; 3]; 4],
+    pub uv: [[f32; 2]; 4],
+    pub slot: u16,
+    pub cull: Option<Dir>,
+    pub tint: bool,
+    pub shade: f32,
+}
+
+/// Turns placed models into quads, each still on its own texture.
+pub fn bake_local(models: &[Placed]) -> Vec<LocalQuad> {
     let mut out = Vec::new();
     for m in models {
         for e in m.elements.iter() {
@@ -217,19 +229,16 @@ pub fn bake(models: &[Placed], atlas: &AtlasLayout) -> Vec<Quad> {
                 let uvs = [[u1, v1], [u2, v1], [u2, v2], [u1, v2]];
                 let turns = (face.rotation / 90) as usize % 4;
                 let mut uv = [[0.0f32; 2]; 4];
-                for i in 0..4 {
-                    let src = uvs[(i + 4 - turns) % 4];
-                    uv[i] = atlas.uv(face.texture, src[0], src[1]);
+                for (i, out_uv) in uv.iter_mut().enumerate() {
+                    *out_uv = uvs[(i + 4 - turns) % 4];
                 }
                 // The face's direction after every turn, for its shade.
-                let a = corners[0];
-                let b = corners[1];
-                let c = corners[3];
-                let n = cross(sub(b, a), sub(c, a));
+                let n = cross(sub(corners[1], corners[0]), sub(corners[3], corners[0]));
                 let facing = if n.iter().all(|v| v.abs() < 1e-6) { place_dir(dir, m.x, m.y) } else { Dir::from_vector(n) };
-                out.push(Quad {
+                out.push(LocalQuad {
                     pos: corners.map(|p| [p[0] / 16.0, p[1] / 16.0, p[2] / 16.0]),
                     uv,
+                    slot: face.texture,
                     cull: face.cull.map(|d| place_dir(d, m.x, m.y)),
                     tint: face.tint,
                     shade: if e.shade { facing.shade() } else { 1.0 },
@@ -238,6 +247,87 @@ pub fn bake(models: &[Placed], atlas: &AtlasLayout) -> Vec<Quad> {
         }
     }
     out
+}
+
+/// Bakes placed models into quads with atlas texture coordinates.
+pub fn bake(models: &[Placed], atlas: &AtlasLayout) -> Vec<Quad> {
+    bake_local(models)
+        .into_iter()
+        .map(|q| Quad {
+            pos: q.pos,
+            uv: q.uv.map(|uv| atlas.uv(q.slot, uv[0], uv[1])),
+            cull: q.cull,
+            tint: q.tint,
+            shade: q.shade,
+        })
+        .collect()
+}
+
+/// Side of an inventory icon, in pixels.
+pub const ICON: usize = 32;
+
+/// Draws a block model as an inventory icon (32×32 RGBA), seen from above
+/// at the game's usual angle (30° down, turned 225°). `texel(slot, u, v)`
+/// reads a texture pixel (u, v in 0..16).
+pub fn render_icon(quads: &[LocalQuad], tint: [u8; 3], texel: impl Fn(u16, f32, f32) -> [u8; 4]) -> Vec<u8> {
+    let mut rgba = vec![0u8; ICON * ICON * 4];
+    let mut depth = vec![f32::NEG_INFINITY; ICON * ICON];
+    let (sy, cy) = 225f32.to_radians().sin_cos();
+    let (sx, cx) = 30f32.to_radians().sin_cos();
+    let scale = ICON as f32 / 1.68;
+    let project = |p: [f32; 3]| -> [f32; 3] {
+        let (x, y, z) = (p[0] - 0.5, p[1] - 0.5, p[2] - 0.5);
+        let (x1, z1) = (x * cy + z * sy, -x * sy + z * cy);
+        let (y2, z2) = (y * cx - z1 * sx, y * sx + z1 * cx);
+        [ICON as f32 / 2.0 + x1 * scale, ICON as f32 / 2.0 - y2 * scale, z2]
+    };
+    for q in quads {
+        let p = q.pos.map(project);
+        let shade = q.shade;
+        let colour = if q.tint { tint } else { [255, 255, 255] };
+        for tri in [[0usize, 1, 2], [0, 2, 3]] {
+            let (a, b, c) = (p[tri[0]], p[tri[1]], p[tri[2]]);
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let min_x = a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize;
+            let max_x = (a[0].max(b[0]).max(c[0]).ceil() as usize).min(ICON);
+            let min_y = a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize;
+            let max_y = (a[1].max(b[1]).max(c[1]).ceil() as usize).min(ICON);
+            for py in min_y..max_y {
+                for px in min_x..max_x {
+                    let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let w0 = ((b[0] - fx) * (c[1] - fy) - (b[1] - fy) * (c[0] - fx)) / area;
+                    let w1 = ((c[0] - fx) * (a[1] - fy) - (c[1] - fy) * (a[0] - fx)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                        continue;
+                    }
+                    let z = w0 * a[2] + w1 * b[2] + w2 * c[2];
+                    let i = py * ICON + px;
+                    if z <= depth[i] {
+                        continue;
+                    }
+                    let uv0 = q.uv[tri[0]];
+                    let uv1 = q.uv[tri[1]];
+                    let uv2 = q.uv[tri[2]];
+                    let u = w0 * uv0[0] + w1 * uv1[0] + w2 * uv2[0];
+                    let v = w0 * uv0[1] + w1 * uv1[1] + w2 * uv2[1];
+                    let t = texel(q.slot, u, v);
+                    if t[3] < 128 {
+                        continue;
+                    }
+                    depth[i] = z;
+                    for k in 0..3 {
+                        rgba[i * 4 + k] = (t[k] as f32 * colour[k] as f32 / 255.0 * shade) as u8;
+                    }
+                    rgba[i * 4 + 3] = 255;
+                }
+            }
+        }
+    }
+    rgba
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -371,6 +461,26 @@ mod tests {
         assert!(q.iter().all(|q| q.cull.is_none() && q.shade == 1.0));
         let p = q[0].pos;
         assert!((p[0][0] - p[1][0]).abs() > 0.5 && (p[0][2] - p[1][2]).abs() > 0.5);
+    }
+
+    #[test]
+    fn icon_shows_top_and_two_sides() {
+        let mut faces: [Option<FaceDef>; 6] = Default::default();
+        for d in Dir::ALL {
+            faces[d as usize] = Some(FaceDef { uv: None, texture: d as u16, cull: Some(d), rotation: 0, tint: false });
+        }
+        let e = Element { from: [0.0; 3], to: [16.0; 3], rotation: None, faces, shade: true };
+        let q = bake_local(&[placed(e, 0, 0)]);
+        // Each side its own colour, by slot.
+        let icon = render_icon(&q, [255; 3], |slot, _, _| [slot as u8 * 40, 0, 0, 255]);
+        let px = |x: usize, y: usize| icon[(y * ICON + x) * 4];
+        let alpha = |x: usize, y: usize| icon[(y * ICON + x) * 4 + 3];
+        // The top is up (slot 1), the corners are empty.
+        assert_eq!(px(16, 6), 40);
+        assert_eq!(alpha(0, 0), 0);
+        // Left and right halves below the middle show two different sides.
+        let (l, r) = (px(9, 22), px(23, 22));
+        assert!(l != r && l != 40 && r != 40 && alpha(9, 22) == 255);
     }
 
     #[test]

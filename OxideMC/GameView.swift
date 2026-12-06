@@ -215,9 +215,12 @@ struct Hotbar: View {
                     Rectangle()
                         .fill(Color.black.opacity(0.45))
                         .frame(width: 42, height: 42)
+                        .overlay {
+                            if let item = engine.hotbar[i] { ItemView(item: item, size: 30) }
+                        }
                         .overlay(Rectangle().stroke(engine.heldSlot == i ? Color.white : Color(white: 0.25), lineWidth: engine.heldSlot == i ? 3 : 2))
                 }
-                .accessibilityLabel("Hotbar slot \(i + 1)")
+                .accessibilityLabel("Hotbar slot \(i + 1)" + (engine.hotbar[i].map { ", \($0.displayName)" } ?? ""))
             }
             // Inventory, right of the hotbar.
             Button(action: openInventory) {
@@ -342,7 +345,6 @@ struct GameView: View {
     @State private var touch = WorldTouch()
     @State private var chatOpen = false
     @State private var paused = false
-    @State private var showInventoryNote = false
     @State private var draft = ""
     @FocusState private var typing: Bool
 
@@ -373,6 +375,7 @@ struct GameView: View {
                     loading
                 }
 
+                if engine.inventoryOpen { InventoryScreen(engine: engine) }
                 if chatOpen { chatPanel }
                 if paused { pauseMenu }
             }
@@ -398,11 +401,6 @@ struct GameView: View {
             }
         } message: {
             Text(engine.codeOfConduct ?? "")
-        }
-        .alert("Inventory", isPresented: $showInventoryNote) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("The inventory and the virtual cursor are coming in the next update.")
         }
     }
 
@@ -438,7 +436,7 @@ struct GameView: View {
 
             VStack(spacing: 4) {
                 StatusBars(health: engine.health, food: engine.food)
-                Hotbar(engine: engine) { showInventoryNote = true }
+                Hotbar(engine: engine) { engine.openInventory() }
             }
             .position(x: w / 2 + 24, y: h - 50)
         }
