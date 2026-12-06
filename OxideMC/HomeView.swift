@@ -15,6 +15,7 @@ struct HomeView: View {
     @State private var menuOpen = false
     @State private var creatingWorld = false
     @State private var importingWorld = false
+    @State private var pickingSkin = false
     @State private var importError: String?
     @State private var sharing: SharedFile?
     @State private var page: MenuPage?
@@ -164,6 +165,8 @@ struct HomeView: View {
                     Button("Sign out", role: .destructive) { engine.signOut() }
                         .buttonStyle(.borderless)
                 }
+                Button { pickingSkin = true } label: { Label("Change skin", systemImage: "tshirt") }
+                    .sheet(isPresented: $pickingSkin) { SkinSheet() }
                 Toggle("Play offline instead", isOn: $playOffline)
             } else {
                 Button {
@@ -467,4 +470,84 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+
+/// Picking a new skin: a 64×64 PNG, classic or slim arms.
+struct SkinSheet: View {
+    @ObservedObject private var engine = Engine.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var picking = false
+    @State private var png: Data?
+    @State private var preview: UIImage?
+    @State private var slim = false
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Spacer()
+                        Group {
+                            if let preview {
+                                Image(uiImage: preview).interpolation(.none).resizable().scaledToFit()
+                            } else {
+                                Image(systemName: "photo").resizable().scaledToFit().foregroundStyle(.secondary).padding(30)
+                            }
+                        }
+                        .frame(width: 160, height: 160)
+                        .background(Color(white: 0.9))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .accessibilityLabel(preview == nil ? "No picture chosen" : "Chosen skin picture")
+                        Spacer()
+                    }
+                    Button { picking = true } label: { Label(png == nil ? "Choose a skin picture" : "Choose another", systemImage: "folder") }
+                    Picker("Arms", selection: $slim) {
+                        Text("Classic (4 pixels)").tag(false)
+                        Text("Slim (3 pixels)").tag(true)
+                    }
+                } footer: {
+                    Text("A Minecraft skin is a 64×64 PNG. Save one from a skin site to Files, then choose it here. It changes your skin everywhere you play Java Edition.")
+                }
+                if let problem {
+                    Section { Text(problem).foregroundStyle(.red) }
+                }
+                if let result = engine.skinResult {
+                    Section { Label(result.message, systemImage: result.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(result.ok ? .green : .red) }
+                }
+                Section {
+                    Button {
+                        if let png { engine.uploadSkin(png, slim: slim) }
+                    } label: {
+                        HStack { Text("Use this skin"); if engine.skinBusy { Spacer(); ProgressView() } }
+                    }
+                    .disabled(png == nil || engine.skinBusy)
+                    Button("Back to the default skin", role: .destructive) { engine.resetSkin() }
+                        .disabled(engine.skinBusy)
+                }
+            }
+            .navigationTitle("Skin")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.png]) { result in
+                guard case .success(let url) = result else { return }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else {
+                    problem = "That picture couldn't be opened."
+                    return
+                }
+                let w = Int(image.size.width * image.scale), h = Int(image.size.height * image.scale)
+                guard w == 64, h == 64 || h == 32 else {
+                    problem = "Skins are 64×64 pixels. That picture is \(w)×\(h)."
+                    return
+                }
+                problem = nil
+                png = data
+                preview = image
+            }
+            .onAppear { engine.skinResult = nil }
+        }
+    }
 }

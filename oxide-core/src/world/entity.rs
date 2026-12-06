@@ -192,6 +192,8 @@ pub fn lp_vec3(r: &mut Reader) -> WireResult<[f64; 3]> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayerEntry {
     pub name: String,
+    /// The `textures` property (base64 JSON with the skin's address).
+    pub textures: Option<String>,
     pub display: Option<String>,
     pub game_mode: i32,
     pub latency: i32,
@@ -219,10 +221,13 @@ impl PlayerList {
                 e.name = r.string(16)?;
                 let props = r.varint()?;
                 for _ in 0..props.clamp(0, 16) {
-                    r.string(64)?;
-                    r.string(32767)?;
+                    let key = r.string(64)?;
+                    let value = r.string(32767)?;
                     if r.bool()? {
                         r.string(1024)?;
+                    }
+                    if key == "textures" {
+                        e.textures = Some(value);
                     }
                 }
             }
@@ -446,7 +451,16 @@ impl Entities {
 
     /// Box meshes for every entity near the camera, positions relative to
     /// the eye.
-    pub fn mesh(&self, world: &World, eye: [f64; 3], partial: f64, models: Option<&super::model::ModelSet>, out: &mut Vec<Vertex>) {
+    /// `skin`: a player's own model (their skin), by UUID, if it's ready.
+    pub fn mesh(
+        &self,
+        world: &World,
+        eye: [f64; 3],
+        partial: f64,
+        models: Option<&super::model::ModelSet>,
+        skin: &dyn Fn(u128) -> Option<std::sync::Arc<super::mobs::MobModel>>,
+        out: &mut Vec<Vertex>,
+    ) {
         out.clear();
         for e in self.list.values() {
             let (w, h) = e.size();
@@ -461,8 +475,11 @@ impl Entities {
             let name = e.name();
             let (sky, block) = world.light(p[0].floor() as i32, (p[1] + 0.5).floor() as i32, p[2].floor() as i32);
             let light = [sky, block, 0, 0];
-            // A proper model with the mob's own texture, when we have one.
-            if let Some((set, model)) = models.and_then(|m| m.mobs.get(name).map(|mm| (m, mm))) {
+            // A proper model with the mob's own texture (or the player's
+            // skin), when we have one.
+            let own = if name == "player" { skin(e.uuid) } else { None };
+            let model = own.or_else(|| models.and_then(|m| m.mobs.get(name).cloned()));
+            if let (Some(set), Some(model)) = (models, model.as_ref()) {
                 let pose = super::mobs::Pose {
                     body_yaw: e.yaw,
                     head_yaw: e.head_yaw,
@@ -605,7 +622,7 @@ mod tests {
         assert_eq!(hit.0, 1);
         assert!(es.raycast([0.5, 65.6, 0.5], [0.0, 0.0, -1.0], 3.0, None).is_none());
         let mut out = Vec::new();
-        es.mesh(&World::new(0, 256), [0.5, 65.6, 0.5], 1.0, None, &mut out);
+        es.mesh(&World::new(0, 256), [0.5, 65.6, 0.5], 1.0, None, &|_| None, &mut out);
         assert_eq!(out.len(), 72); // body and head, 36 vertices each
     }
 

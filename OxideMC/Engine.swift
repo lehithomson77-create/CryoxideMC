@@ -83,6 +83,9 @@ final class Engine: ObservableObject {
     @Published var deathMessage: String?
     /// A sign being written on.
     @Published var signEdit: SignEdit?
+    /// Changing the skin: waiting for Minecraft, then what it said.
+    @Published var skinBusy = false
+    @Published var skinResult: (ok: Bool, message: String)?
     @Published var armor = 0
     @Published var food = 20
     @Published var heldSlot = 0
@@ -339,6 +342,18 @@ final class Engine: ObservableObject {
         return nil
     }
 
+    func uploadSkin(_ png: Data, slim: Bool) {
+        skinBusy = true
+        skinResult = nil
+        send(["cmd": "upload_skin", "png": png.base64EncodedString(), "slim": slim])
+    }
+
+    func resetSkin() {
+        skinBusy = true
+        skinResult = nil
+        send(["cmd": "reset_skin"])
+    }
+
     func setSignText(_ edit: SignEdit) {
         signEdit = nil
         send(["cmd": "sign_text", "x": edit.x, "y": edit.y, "z": edit.z, "lines": edit.lines])
@@ -426,6 +441,9 @@ final class Engine: ObservableObject {
         case "health":
             health = (event["health"] as? NSNumber)?.floatValue ?? health
             food = (event["food"] as? NSNumber)?.intValue ?? food
+        case "skin_result":
+            skinBusy = false
+            skinResult = (event["ok"] as? Bool ?? false, text("message"))
         case "edit_sign":
             let lines = (event["lines"] as? [String] ?? []) + Array(repeating: "", count: 4)
             signEdit = SignEdit(x: (event["x"] as? NSNumber)?.intValue ?? 0, y: (event["y"] as? NSNumber)?.intValue ?? 0,

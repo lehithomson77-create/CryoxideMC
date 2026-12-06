@@ -357,6 +357,8 @@ pub struct ModelSet {
     /// Sign lettering: for each character code below 128, its atlas slot
     /// and how far the next letter starts (font pixels).
     pub glyphs: Vec<(u16, f32)>,
+    /// Blank atlas slots kept for players' skins: the first, and how many.
+    pub skin_slots: (u16, u16),
 }
 
 /// The quarter turn (0, 90, 180, 270) a model takes for a facing: models

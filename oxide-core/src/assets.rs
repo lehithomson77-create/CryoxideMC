@@ -50,6 +50,53 @@ pub fn current_models() -> Option<Arc<ModelSet>> {
     MODELS.lock().ok().and_then(|m| m.clone())
 }
 
+/// Writes tiles into the atlas (players' skins) and tells the app.
+pub fn patch_atlas(tiles: &[(u16, [u8; 1024])]) {
+    let Ok(mut guard) = ATLAS.lock() else { return };
+    let Some(old) = guard.as_ref() else { return };
+    let mut atlas = Atlas { width: old.width, height: old.height, pixels: old.pixels.clone() };
+    let columns = atlas.width / 16;
+    for (slot, tile) in tiles {
+        let (col, row) = (*slot as u32 % columns, *slot as u32 / columns);
+        for y in 0..16u32 {
+            let py = row * 16 + y;
+            if py >= atlas.height {
+                continue;
+            }
+            let dst = ((py * atlas.width + col * 16) * 4) as usize;
+            atlas.pixels[dst..dst + 64].copy_from_slice(&tile[(y * 64) as usize..(y * 64 + 64) as usize]);
+        }
+    }
+    *guard = Some(Arc::new(atlas));
+    ATLAS_VERSION.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Part of a skin-like texture (64 wide, or a multiple) as one 16×16
+/// tile: the tile and the part's u, v extent in it (parts bigger than 16
+/// pixels are shrunk to fit).
+pub fn cut(img: &Image, x: u32, y: u32, w: u32, h: u32) -> ([u8; 1024], f32, f32) {
+    let k = (img.width / 64).max(1);
+    let big = w.max(h).max(16) as f32;
+    let mut tile = [0u8; 1024];
+    for ty in 0..16u32 {
+        for tx in 0..16u32 {
+            let (fx, fy) = (tx as f32 * big / 16.0, ty as f32 * big / 16.0);
+            if fx >= w as f32 || fy >= h as f32 {
+                continue;
+            }
+            let (sx, sy) = ((x + fx as u32) * k, (y + fy as u32) * k);
+            if sx >= img.width || sy >= img.height {
+                continue;
+            }
+            let si = ((sy * img.width + sx) * 4) as usize;
+            let di = ((ty * 16 + tx) * 4) as usize;
+            tile[di..di + 4].copy_from_slice(&img.rgba[si..si + 4]);
+        }
+    }
+    let scale = 16.0 / big;
+    (tile, w as f32 * scale, h as f32 * scale)
+}
+
 /// The atlas and a number that changes whenever it does (0: none yet).
 pub fn atlas() -> (u64, Option<Arc<Atlas>>) {
     (ATLAS_VERSION.load(Ordering::SeqCst), ATLAS.lock().ok().and_then(|a| a.clone()))
@@ -1272,6 +1319,18 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas, ItemAtlas), String> {
         mobs.insert(name.to_string(), Arc::new(crate::world::mobs::MobModel { parts }));
     }
     let glyphs = b.glyphs();
+    // Blank slots for other players' skins, filled in when they arrive.
+    let per_skin = crate::world::mobs::def("player").map(|d| d.parts.len() as u16 * 6).unwrap_or(0);
+    let skin_count = per_skin * crate::skins::MAX_SKINS;
+    let skin_base = b.tiles.len() as u16;
+    for _ in 0..skin_count {
+        if b.tiles.len() >= u16::MAX as usize {
+            break;
+        }
+        b.tiles.push([0u8; 1024]);
+        b.tile_alpha.push(Alpha::Cutout);
+    }
+    let skin_slots = (skin_base, (b.tiles.len() as u16).saturating_sub(skin_base));
     let rows = (b.tiles.len() as u32).div_ceil(ATLAS_COLUMNS).max(1);
     b.atlas.height = rows * 16;
     let atlas = b.atlas;
@@ -1301,7 +1360,7 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas, ItemAtlas), String> {
         }
     }
     Ok((
-        ModelSet { atlas, quads, full_opaque, translucent, water, lava, mobs, glyphs },
+        ModelSet { atlas, quads, full_opaque, translucent, water, lava, mobs, glyphs, skin_slots },
         Atlas { width: atlas.width, height: atlas.height, pixels },
         item_atlas,
     ))

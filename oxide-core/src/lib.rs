@@ -28,6 +28,7 @@ mod local;
 pub mod proto;
 mod session;
 mod social;
+mod skins;
 mod structures;
 mod survival;
 mod worldgen;
@@ -49,6 +50,8 @@ pub enum Event {
     Health { health: f32, food: i32 },
     /// The player died: show the death screen.
     Died { message: String },
+    /// How changing the player's skin went.
+    SkinResult { ok: bool, message: String },
     /// Write on the sign just placed (or tapped).
     EditSign { x: i32, y: i32, z: i32, lines: Vec<String> },
     HeldSlot { slot: i32 },
@@ -128,6 +131,15 @@ enum Command {
     CloseWindow,
     /// Come back after dying.
     Respawn,
+    /// A new skin for the signed-in player: PNG (base64), and whether it
+    /// has slim arms.
+    UploadSkin {
+        png: String,
+        #[serde(default)]
+        slim: bool,
+    },
+    /// Back to the default skin.
+    ResetSkin,
     /// The words for a sign.
     SignText {
         x: i32,
@@ -406,6 +418,32 @@ fn handle(command: Command) {
             }
         }
         Command::SignText { x, y, z, lines } => local::sign_text(x, y, z, lines),
+        Command::UploadSkin { png, slim } => {
+            let token = ACCOUNT.lock().ok().and_then(|a| a.as_ref().map(|a| a.access_token.clone())).unwrap_or_default();
+            thread::spawn(move || {
+                let result = skins::upload(&token, &png, slim);
+                if result.is_ok() {
+                    if let Some(face) = skins::decode_base64(&png).and_then(|d| skins::face(&d)) {
+                        emit(Event::Head { rgba: social::base64(&face) });
+                    }
+                }
+                let (ok, message) = match result {
+                    Ok(()) => (true, "Your new skin is on. Other players see it when you next join a server.".to_string()),
+                    Err(e) => (false, e),
+                };
+                emit(Event::SkinResult { ok, message });
+            });
+        }
+        Command::ResetSkin => {
+            let token = ACCOUNT.lock().ok().and_then(|a| a.as_ref().map(|a| a.access_token.clone())).unwrap_or_default();
+            thread::spawn(move || {
+                let (ok, message) = match skins::reset(&token) {
+                    Ok(()) => (true, "Back to the default skin.".to_string()),
+                    Err(e) => (false, e),
+                };
+                emit(Event::SkinResult { ok, message });
+            });
+        }
         Command::Respawn => {
             if let Some(g) = current_game() {
                 g.send(&proto::packets::client_command(0));
@@ -738,9 +776,10 @@ pub unsafe extern "C" fn oxide_entity_mesh(vertices: *mut *const u8) -> u32 {
     let Some(g) = current_game() else { return 0 };
     let partial = g.partial_tick();
     let Some(eye) = g.player.lock().ok().filter(|p| p.placed).map(|p| p.eye_position(partial)) else { return 0 };
-    let (Ok(mut buf), Ok(world), Ok(es)) = (BUF.lock(), g.world.lock(), g.entities.lock()) else { return 0 };
+    let (Ok(mut buf), Ok(world), Ok(es), Ok(list)) = (BUF.lock(), g.world.lock(), g.entities.lock(), g.players.lock()) else { return 0 };
     let models = assets::current_models();
-    es.mesh(&world, eye, partial, models.as_deref(), &mut buf);
+    let skin = |uuid: u128| skins::model(uuid, list.players.get(&uuid).and_then(|p| p.textures.as_deref()));
+    es.mesh(&world, eye, partial, models.as_deref(), &skin, &mut buf);
     if vertices.is_null() || buf.is_empty() {
         return 0;
     }
