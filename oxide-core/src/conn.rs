@@ -23,7 +23,8 @@ fn invalid(msg: impl Into<String>) -> io::Error {
 /// The sending half. Shared behind a mutex so the UI thread can send chat
 /// while the reading thread answers keep-alives.
 pub struct Writer {
-    stream: TcpStream,
+    /// `None` for singleplayer: packets go to the local world instead.
+    stream: Option<TcpStream>,
     cipher: Option<Cfb8>,
     threshold: i32,
 }
@@ -31,10 +32,15 @@ pub struct Writer {
 impl Writer {
     pub fn new(stream: TcpStream) -> Self {
         Writer {
-            stream,
+            stream: Some(stream),
             cipher: None,
             threshold: -1,
         }
+    }
+
+    /// A writer with no server behind it (singleplayer).
+    pub fn local() -> Self {
+        Writer { stream: None, cipher: None, threshold: -1 }
     }
 
     pub fn enable_encryption(&mut self, secret: &[u8; 16]) {
@@ -47,6 +53,9 @@ impl Writer {
 
     /// Sends one packet (its id, then its body).
     pub fn send(&mut self, packet: &[u8]) -> io::Result<()> {
+        if self.stream.is_none() {
+            return Ok(());
+        }
         let mut body = Vec::with_capacity(packet.len() + 5);
         if self.threshold >= 0 {
             if packet.len() >= self.threshold as usize {
@@ -67,8 +76,9 @@ impl Writer {
         if let Some(c) = &mut self.cipher {
             c.encrypt(&mut frame);
         }
-        self.stream.write_all(&frame)?;
-        self.stream.flush()
+        let Some(stream) = self.stream.as_mut() else { return Ok(()) };
+        stream.write_all(&frame)?;
+        stream.flush()
     }
 }
 

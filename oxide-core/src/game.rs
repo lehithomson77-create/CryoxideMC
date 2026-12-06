@@ -66,6 +66,7 @@ pub struct Game {
     pending_place: Mutex<Option<((i32, i32, i32), Instant)>>,
     /// Distance walked since the last footstep.
     walked: Mutex<f64>,
+    local: Mutex<Option<Arc<crate::local::LocalWorld>>>,
     /// Ticks until the next attack is allowed.
     attack_cooldown: Mutex<u32>,
 }
@@ -93,6 +94,7 @@ impl Game {
             entities: Mutex::new(Entities::default()),
             pending_place: Mutex::new(None),
             walked: Mutex::new(0.0),
+            local: Mutex::new(None),
             attack_cooldown: Mutex::new(0),
         })
     }
@@ -476,8 +478,20 @@ impl Game {
     }
 
     pub fn send(&self, packet: &[u8]) {
+        let local = self.local.lock().ok().and_then(|l| l.clone());
+        if let Some(world) = local {
+            world.handle(self, packet);
+            return;
+        }
         if let Ok(mut w) = self.writer.lock() {
             let _ = w.send(packet);
+        }
+    }
+
+    /// Singleplayer: packets go to this world instead of a server.
+    pub fn set_local(&self, world: Arc<crate::local::LocalWorld>) {
+        if let Ok(mut l) = self.local.lock() {
+            *l = Some(world);
         }
     }
 
@@ -688,13 +702,12 @@ impl Game {
         while self.running.load(Ordering::SeqCst) {
             next += Duration::from_millis(50);
             let input = self.input.lock().map(|i| *i).unwrap_or_default();
-            let mut landed = false;
-            let state = {
+            let (state, landed) = {
                 let (Ok(world), Ok(mut pl)) = (self.world.lock(), self.player.lock()) else { break };
                 let was_flying = pl.flying;
                 pl.tick(&world, input);
-                landed = was_flying && !pl.flying;
-                pl.placed.then(|| (pl.x, pl.y, pl.z, pl.yaw, pl.pitch, pl.on_ground, pl.horizontal_collision, pl.sprinting))
+                let landed = was_flying && !pl.flying;
+                (pl.placed.then(|| (pl.x, pl.y, pl.z, pl.yaw, pl.pitch, pl.on_ground, pl.horizontal_collision, pl.sprinting)), landed)
             };
             if let Ok(mut t) = self.last_tick.lock() {
                 *t = Instant::now();

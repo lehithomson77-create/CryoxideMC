@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OxideMC — Minecraft: Java Edition for iPhone and iPad</title>
+<meta name="description" content="OxideMC is a Minecraft: Java Edition client for iPhone and iPad, written from scratch in Rust. No JIT, no Java.">
+<link rel="icon" href="favicon.png">
+<style>
+  :root { color-scheme: dark; --rust: #c2410c; --bg: #111214; --card: #1b1d21; --text: #e9e7e4; --muted: #a3a09b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 760px; margin: 0 auto; padding: 56px 22px 80px; }
+  header { display: flex; align-items: center; gap: 18px; }
+  header img { width: 84px; height: 84px; image-rendering: pixelated; }
+  h1 { font-size: 40px; margin: 0; letter-spacing: -0.5px; }
+  .tag { color: var(--muted); margin: 4px 0 0; }
+  h2 { margin-top: 44px; font-size: 22px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-top: 18px; }
+  .card { background: var(--card); border-radius: 14px; padding: 16px 18px; }
+  .card b { display: block; margin-bottom: 4px; color: #fdba74; }
+  a { color: #fb923c; }
+  footer { margin-top: 56px; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="gear.png" alt="OxideMC gear logo">
+    <div>
+      <h1>OxideMC</h1>
+      <p class="tag">Minecraft: Java Edition for iPhone and iPad, written from scratch in Rust.</p>
+    </div>
+  </header>
+
+  <h2>Why OxideMC</h2>
+  <div class="grid">
+    <div class="card"><b>No JIT, no Java</b>Runs natively, so there's nothing to enable and no extra memory needed.</div>
+    <div class="card"><b>Bedrock-style touch</b>D-pad, jump, tap to place, hold to break, and a layout you can rearrange.</div>
+    <div class="card"><b>Your own game files</b>Sign in with the Microsoft account that owns Minecraft; textures and sounds come straight from Mojang.</div>
+    <div class="card"><b>Servers and singleplayer</b>Join Java servers or build in creative worlds on your device.</div>
+  </div>
+
+  <h2>Support</h2>
+  <p>Questions or problems? Open an issue on <a href="https://github.com/lehithomson77-create/OxideMC/issues">GitHub</a>.</p>
+  <p><a href="privacy.html">Privacy policy</a></p>
+
+  <footer>
+    © Frost Studios. All rights reserved.<br>
+    Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
+  </footer>
+</main>
+</body>
+</html>

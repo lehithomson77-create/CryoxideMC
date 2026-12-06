@@ -46,7 +46,7 @@ pub fn read_light(r: &mut Reader, light_sections: usize) -> WireResult<LightData
     let block_mask = read_bitset(r)?;
     let empty_sky = read_bitset(r)?;
     let empty_block = read_bitset(r)?;
-    let mut read_arrays = |r: &mut Reader, mask: &[u64], empty: &[u64]| -> WireResult<Vec<Option<Box<[u8]>>>> {
+    let read_arrays = |r: &mut Reader, mask: &[u64], empty: &[u64]| -> WireResult<Vec<Option<Box<[u8]>>>> {
         let n = r.varint()?;
         if n < 0 || n as usize > light_sections + 2 {
             return Err(WireError("bad light count".into()));

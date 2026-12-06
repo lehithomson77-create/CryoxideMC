@@ -9,3 +9,4 @@ pub mod interact;
 pub mod mesh;
 pub mod model;
 pub mod player;
+pub mod terrain;

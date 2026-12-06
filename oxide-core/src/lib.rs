@@ -23,6 +23,7 @@ mod crypto;
 mod game;
 mod inventory;
 mod json_text;
+mod local;
 pub mod proto;
 mod session;
 mod sound;
@@ -53,10 +54,18 @@ pub enum Event {
     CloseScreen {},
     /// Play a sound file (WAV) at a volume (0..1) and pitch (rate).
     Sound { path: String, volume: f32, pitch: f32 },
+    /// Saved singleplayer worlds.
+    Worlds { worlds: Vec<WorldInfo> },
     /// Flying allowed / on (creative and spectator).
     Abilities { flying: bool, may_fly: bool },
     /// The game's textures: "downloading", "loading", "ready" or "error".
     Assets { state: String, progress: f32, message: String },
+}
+
+#[derive(Serialize, Debug)]
+pub struct WorldInfo {
+    pub name: String,
+    pub seed: String,
 }
 
 /// Something the app asks for.
@@ -90,6 +99,15 @@ enum Command {
         mode: i32,
     },
     CloseWindow,
+    /// Open (or create) a singleplayer world.
+    Singleplayer {
+        name: String,
+        seed: Option<String>,
+    },
+    ListWorlds,
+    DeleteWorld {
+        name: String,
+    },
     /// Opening the player's own inventory (nothing to tell the server).
     OpenInventory,
     Drop {
@@ -164,6 +182,7 @@ pub(crate) fn emit(event: Event) {
 }
 
 fn disconnect_current() {
+    local::stop();
     if let Ok(mut c) = CONNECTION.lock() {
         if let Some((_, handle)) = c.take() {
             handle.disconnect();
@@ -256,6 +275,25 @@ fn handle(command: Command) {
             if let Some(g) = current_game() {
                 g.click(slot, button, mode);
             }
+        }
+        Command::Singleplayer { name, seed } => {
+            disconnect_current();
+            // A number, or any text turned into one (as the game does).
+            let seed = seed.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(|s| {
+                s.parse::<i64>().map(|n| n as u64).unwrap_or_else(|_| {
+                    s.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))
+                })
+            });
+            thread::spawn(move || local::start(name, seed));
+        }
+        Command::ListWorlds => {
+            let worlds = local::list().into_iter().map(|(name, seed)| WorldInfo { name, seed: (seed as i64).to_string() }).collect();
+            emit(Event::Worlds { worlds });
+        }
+        Command::DeleteWorld { name } => {
+            local::delete(&name);
+            let worlds = local::list().into_iter().map(|(name, seed)| WorldInfo { name, seed: (seed as i64).to_string() }).collect();
+            emit(Event::Worlds { worlds });
         }
         Command::CloseWindow => {
             if let Some(g) = current_game() {

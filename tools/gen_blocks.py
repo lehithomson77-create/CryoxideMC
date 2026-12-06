@@ -209,8 +209,8 @@ def main(path, behavior_path=None):
         beh = behavior.get(name, {})
         hardness = float(beh.get("destroy_time", 1.0))
         tool = "true" if beh.get("requires_correct_tool") else "false"
-        lines.append('    Block { name: "%s", first: %d, props: %s, kind: %s, top: [%d, %d, %d], side: [%d, %d, %d], hardness: %s, needs_tool: %s },'
-                     % (name, b["first_id"], props, k, *top, *side, repr(hardness) if "." in repr(hardness) else repr(hardness) + ".0", tool))
+        lines.append('    Block { name: "%s", first: %d, default: %d, props: %s, kind: %s, top: [%d, %d, %d], side: [%d, %d, %d], hardness: %s, needs_tool: %s },'
+                     % (name, b["first_id"], b.get("default_id", b["first_id"]), props, k, *top, *side, repr(hardness) if "." in repr(hardness) else repr(hardness) + ".0", tool))
     lines.append("];")
     lines.append("")
     out = "oxide-core/src/world/blocks.rs"

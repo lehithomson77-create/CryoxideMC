@@ -12,6 +12,7 @@ struct HomeView: View {
     @State private var inChat = false
     @State private var problem: String?
     @State private var menuOpen = false
+    @State private var creatingWorld = false
     @State private var page: MenuPage?
 
     private var offlineNameValid: Bool {
@@ -24,6 +25,7 @@ struct HomeView: View {
     var body: some View {
         List {
             accountSection
+            singleplayerSection
             serversSection
             Section {
                 EmptyView()
@@ -65,7 +67,7 @@ struct HomeView: View {
         .sheet(item: $engine.authCode) { code in
             SignInSheet(code: code)
         }
-        .fullScreenCover(isPresented: $inChat) {
+        .fullScreenCover(isPresented: $inChat, onDismiss: { engine.listWorlds() }) {
             if let server = activeServer {
                 GameView(server: server)
             }
@@ -144,6 +146,39 @@ struct HomeView: View {
         }
     }
 
+    private var singleplayerSection: some View {
+        Section {
+            ForEach(engine.worlds) { world in
+                Button {
+                    activeServer = Server(name: world.name, address: "Singleplayer")
+                    engine.playSingleplayer(name: world.name, seed: nil)
+                    inChat = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(world.name).font(.headline).foregroundStyle(.primary)
+                        Text("Creative · seed \(world.seed)").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                .swipeActions {
+                    Button(role: .destructive) { engine.deleteWorld(world.name) } label: { Label("Delete", systemImage: "trash") }
+                }
+            }
+            Button { creatingWorld = true } label: { Label("New world", systemImage: "plus.square.on.square") }
+        } header: {
+            Text("Singleplayer")
+        } footer: {
+            Text("Creative worlds on this device, saved as you build. Survival and mobs come later.")
+        }
+        .onAppear { engine.listWorlds() }
+        .sheet(isPresented: $creatingWorld) {
+            NewWorldSheet { name, seed in
+                activeServer = Server(name: name, address: "Singleplayer")
+                engine.playSingleplayer(name: name, seed: seed)
+                inChat = true
+            }
+        }
+    }
+
     private var serversSection: some View {
         Section("Servers") {
             if store.servers.isEmpty {
@@ -185,6 +220,35 @@ struct HomeView: View {
         activeServer = server
         engine.connect(to: server, offlineName: usingOffline ? offlineName : nil)
         inChat = true
+    }
+}
+
+struct NewWorldSheet: View {
+    let onCreate: (String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = "New World"
+    @State private var seed = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("World name", text: $name)
+                TextField("Seed (leave empty for random)", text: $seed)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+            }
+            .navigationTitle("New world")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create") {
+                        dismiss()
+                        onCreate(name.trimmingCharacters(in: .whitespaces), seed)
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
     }
 }
 

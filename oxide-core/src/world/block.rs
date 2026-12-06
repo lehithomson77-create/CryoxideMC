@@ -25,6 +25,8 @@ pub enum Kind {
 pub struct Block {
     pub name: &'static str,
     pub first: u32,
+    /// The state a freshly placed block has.
+    pub default: u32,
     /// Each property's name and values, in the game's order.
     pub props: &'static [(&'static str, &'static [&'static str])],
     pub kind: Kind,
@@ -164,6 +166,21 @@ pub fn colours(state: u16) -> ([u8; 3], [u8; 3]) {
     }
 }
 
+/// A block's state id by name with some properties changed from its
+/// default, e.g. `("oak_log", &[("axis", "x")])`.
+pub fn state_of(name: &str, changes: &[(&str, &str)]) -> Option<u16> {
+    let (i, b) = BLOCKS.iter().enumerate().find(|(_, b)| b.name == name)?;
+    if changes.is_empty() {
+        return Some(b.default as u16);
+    }
+    let end = BLOCKS.get(i + 1).map(|n| n.first).unwrap_or(super::blocks::STATE_COUNT as u32);
+    let want: Vec<(&str, &str)> = state_props(b.default)
+        .into_iter()
+        .map(|(k, v)| (k, changes.iter().find(|(ck, _)| *ck == k).map(|(_, cv)| *cv).unwrap_or(v)))
+        .collect();
+    (b.first..end).find(|&s| state_props(s) == want).map(|s| s as u16)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +207,16 @@ mod tests {
         assert_eq!(shape((f + 2) as u16), Shape::SlabBottom);
         assert_eq!(shape((f + 3) as u16), Shape::SlabBottom);
         assert_eq!(shape((f + 4) as u16), Shape::Cube);
+    }
+
+    #[test]
+    fn states_by_name() {
+        assert_eq!(state_of("stone", &[]), Some(1));
+        let x = state_of("oak_log", &[("axis", "x")]).unwrap();
+        let y = state_of("oak_log", &[]).unwrap();
+        assert_ne!(x, y);
+        assert!(state_props(y as u32).contains(&("axis", "y")));
+        assert!(state_props(x as u32).contains(&("axis", "x")));
     }
 
     #[test]

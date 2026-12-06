@@ -41,6 +41,11 @@ pub fn set_data_dir(path: PathBuf) {
     }
 }
 
+/// The app's folder for game files and saved worlds.
+pub fn data_dir() -> Option<PathBuf> {
+    DATA_DIR.lock().ok()?.clone()
+}
+
 pub fn current_models() -> Option<Arc<ModelSet>> {
     MODELS.lock().ok().and_then(|m| m.clone())
 }

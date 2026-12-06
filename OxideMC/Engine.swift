@@ -8,6 +8,12 @@ struct ChatLine: Identifiable, Equatable {
     let time = Date()
 }
 
+struct WorldEntry: Identifiable, Equatable {
+    var id: String { name }
+    let name: String
+    let seed: String
+}
+
 struct AuthCode: Identifiable, Equatable {
     var id: String { code }
     let code: String
@@ -39,6 +45,8 @@ final class Engine: ObservableObject {
     @Published var inventory = InventoryState()
     @Published var hotbar: [SlotItem?] = Array(repeating: nil, count: 9)
     @Published var inventoryOpen = false
+    /// Saved singleplayer worlds: name and seed.
+    @Published var worlds: [WorldEntry] = []
     /// Flying (creative): from the server's abilities.
     @Published var flying = false
     @Published var mayFly = false
@@ -141,6 +149,30 @@ final class Engine: ObservableObject {
         connecting = true
         var cmd: [String: Any] = ["cmd": "connect", "host": host, "port": Int(port)]
         if let name = offlineName { cmd["offline_name"] = name }
+        send(cmd)
+    }
+
+    func listWorlds() { send(["cmd": "list_worlds"]) }
+
+    func deleteWorld(_ name: String) { send(["cmd": "delete_world", "name": name]) }
+
+    /// Opens (or creates) a singleplayer world.
+    func playSingleplayer(name: String, seed: String?) {
+        lines = []
+        status = "Creating the world…"
+        disconnectReason = nil
+        codeOfConduct = nil
+        inGame = false
+        worldReady = false
+        health = 20
+        food = 20
+        heldSlot = 0
+        hotbar = Array(repeating: nil, count: 9)
+        inventory = InventoryState()
+        inventoryOpen = false
+        connecting = true
+        var cmd: [String: Any] = ["cmd": "singleplayer", "name": name]
+        if let seed, !seed.isEmpty { cmd["seed"] = seed }
         send(cmd)
     }
 
@@ -257,6 +289,8 @@ final class Engine: ObservableObject {
             inventory = state
             let bar = (event["hotbar"] as? [Any] ?? []).map { SlotItem($0) }
             if bar.count == 9 { hotbar = bar }
+        case "worlds":
+            worlds = (event["worlds"] as? [[String: Any]] ?? []).map { WorldEntry(name: $0["name"] as? String ?? "", seed: $0["seed"] as? String ?? "") }
         case "sound":
             SoundPlayer.shared.play(path: text("path"),
                                     volume: (event["volume"] as? NSNumber)?.floatValue ?? 1,
