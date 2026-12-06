@@ -12,7 +12,7 @@ use crate::inventory::Inventory;
 use crate::proto::packets as p;
 use crate::world::chunk::{LightData, Section, World};
 use crate::world::entity::{Entities, PlayerList};
-use crate::world::interact::{break_ticks, look_vector, raycast, Hit};
+use crate::world::interact::{break_ticks_with, look_vector, raycast, Hit};
 use crate::world::mesh::{build_section, MeshData};
 use crate::world::model::ModelSet;
 use crate::world::player::{Input, Player};
@@ -68,6 +68,8 @@ pub struct Game {
     /// Distance walked since the last footstep.
     walked: Mutex<f64>,
     local: Mutex<Option<Arc<crate::local::LocalWorld>>>,
+    /// The hotbar slot in hand (0..8).
+    held: Mutex<usize>,
     /// Ticks until the next attack is allowed.
     attack_cooldown: Mutex<u32>,
 }
@@ -97,8 +99,26 @@ impl Game {
             pending_place: Mutex::new(None),
             walked: Mutex::new(0.0),
             local: Mutex::new(None),
+            held: Mutex::new(0),
             attack_cooldown: Mutex::new(0),
         })
+    }
+
+    pub fn set_held(&self, slot: usize) {
+        if let Ok(mut h) = self.held.lock() {
+            *h = slot.min(8);
+        }
+    }
+
+    pub fn held_slot(&self) -> usize {
+        self.held.lock().map(|h| *h).unwrap_or(0)
+    }
+
+    /// The name of the item in hand, if any.
+    pub fn held_item(&self) -> Option<String> {
+        let slot = self.held_slot();
+        let inv = self.inventory.lock().ok()?;
+        Some(inv.player.get(36 + slot)?.as_ref()?.item_name().to_string())
     }
 
     /// Tells the app who's on the server.
@@ -142,15 +162,15 @@ impl Game {
 
     /// Closes the open container (or the player's own inventory screen).
     pub fn close_window(&self) {
-        let window = {
-            let Ok(mut inv) = self.inventory.lock() else { return };
-            let id = inv.open.as_ref().map(|w| w.id).unwrap_or(0);
-            inv.close();
-            id
-        };
+        let window = self.inventory.lock().map(|inv| inv.open.as_ref().map(|w| w.id).unwrap_or(0)).unwrap_or(0);
+        // Tell the server first (singleplayer hands back what was left in
+        // a crafting grid before the window goes).
         let mut b = crate::proto::wire::packet(crate::proto::ids::play_sb::CONTAINER_CLOSE);
         crate::proto::wire::write_varint(&mut b, window);
         self.send(&b);
+        if let Ok(mut inv) = self.inventory.lock() {
+            inv.close();
+        }
         self.emit_inventory();
     }
 
@@ -409,7 +429,8 @@ impl Game {
             self.send(&p::punch());
             let seq = self.next_sequence();
             self.send(&p::player_action(0, hit.x, hit.y, hit.z, hit.face as u8, seq));
-            let needed = if mode == 1 { Some(0) } else { break_ticks(state, on_ground) };
+            let tool = self.held_item().unwrap_or_default();
+            let needed = if mode == 1 { Some(0) } else { break_ticks_with(state, on_ground, &tool) };
             match needed {
                 None => {
                     self.store_breaking(Some(Breaking { hit, ticks: 0, needed: u32::MAX }));

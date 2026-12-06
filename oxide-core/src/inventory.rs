@@ -103,7 +103,7 @@ impl Inventory {
 
     /// An open container mirrors the player's inventory in its last 36
     /// slots: copy them back so the hotbar stays right.
-    fn mirror_from_open(&mut self) {
+    pub fn mirror_from_open(&mut self) {
         if let Some(w) = &self.open {
             let n = w.slots.len();
             if n >= 36 {
@@ -223,7 +223,7 @@ impl Inventory {
         Ok(())
     }
 
-    fn mirror_to_open(&mut self) {
+    pub fn mirror_to_open(&mut self) {
         if let Some(w) = self.open.as_mut() {
             let n = w.slots.len();
             for i in 0..36 {

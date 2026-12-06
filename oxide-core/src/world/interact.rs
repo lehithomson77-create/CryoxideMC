@@ -126,10 +126,70 @@ pub fn raycast(world: &World, eye: [f64; 3], dir: [f64; 3], reach: f64) -> Optio
     None
 }
 
-/// Ticks to break a block by hand (`None`: can't be broken). The game's
-/// rule: progress per tick is speed / hardness / 30, or / 100 when the
-/// block needs a tool you don't have, and 5× slower off the ground.
-pub fn break_ticks(state: u16, on_ground: bool) -> Option<u32> {
+/// Which tool a block wants: by the sound it makes (stone-like blocks
+/// want a pickaxe, wooden ones an axe, earthy ones a shovel).
+pub fn preferred_tool(state: u16) -> &'static str {
+    let name = super::blocks::BLOCKS[super::block::block_index(state as u32)].name;
+    let t = super::block_sounds::TYPES
+        .get(super::block_sounds::BLOCK_TYPE.get(super::block::block_index(state as u32)).copied().unwrap_or(0) as usize)
+        .map(|t| t.2)
+        .unwrap_or("");
+    if name.contains("leaves") || name.contains("hay") || name.contains("sculk") || name == "moss_block" || name.contains("wart_block") {
+        return "hoe";
+    }
+    if name.contains("cobweb") || name.contains("wool") {
+        return "sword";
+    }
+    match t {
+        "block.wood.break" | "block.nether_wood.break" | "block.bamboo_wood.break" | "block.cherry_wood.break" | "block.stem.break"
+        | "block.ladder.break" => "axe",
+        "block.gravel.break" | "block.sand.break" | "block.snow.break" | "block.grass.break" | "block.rooted_dirt.break"
+        | "block.mud.break" | "block.soul_sand.break" | "block.soul_soil.break" | "block.powder_snow.break" => {
+            if name.contains("grass") && name != "grass_block" || name.contains("fern") || name.contains("flower") {
+                ""
+            } else {
+                "shovel"
+            }
+        }
+        _ if super::blocks::BLOCKS[super::block::block_index(state as u32)].needs_tool => "pickaxe",
+        "block.stone.break" | "block.deepslate.break" | "block.metal.break" | "block.netherrack.break" | "block.basalt.break"
+        | "block.tuff.break" | "block.calcite.break" | "block.copper.break" | "block.nether_bricks.break" | "block.polished_deepslate.break"
+        | "block.deepslate_bricks.break" | "block.deepslate_tiles.break" | "block.amethyst_block.break" | "block.bone_block.break" => "pickaxe",
+        _ => "",
+    }
+}
+
+/// A tool's mining speed, and whether it can harvest blocks that need a
+/// tool: (speed, harvests). Tier: wood 2, stone 4, copper 5, iron 6,
+/// diamond 8, netherite 9, gold 12.
+fn tool_speed(item: &str, wanted: &str) -> (f32, bool) {
+    if wanted.is_empty() || !item.ends_with(&format!("_{wanted}")) {
+        if wanted == "sword" && item.ends_with("_sword") {
+            return (15.0, true);
+        }
+        if item == "shears" && wanted == "hoe" {
+            return (15.0, true);
+        }
+        return (1.0, false);
+    }
+    let speed = match item.split('_').next().unwrap_or("") {
+        "wooden" => 2.0,
+        "stone" => 4.0,
+        "copper" => 5.0,
+        "iron" => 6.0,
+        "diamond" => 8.0,
+        "netherite" => 9.0,
+        "golden" => 12.0,
+        _ => 1.0,
+    };
+    (speed, true)
+}
+
+/// Ticks to break a block (`None`: can't be broken) with `tool` in hand
+/// (an item name, or "" for the bare hand). The game's rule: progress per
+/// tick is speed / hardness / 30, or / 100 when the block needs a tool the
+/// player doesn't have, and 5× slower off the ground.
+pub fn break_ticks_with(state: u16, on_ground: bool, tool: &str) -> Option<u32> {
     let b = block_of(state as u32);
     if b.hardness < 0.0 {
         return None;
@@ -137,11 +197,27 @@ pub fn break_ticks(state: u16, on_ground: bool) -> Option<u32> {
     if b.hardness == 0.0 {
         return Some(0);
     }
-    let mut per_tick = 1.0 / b.hardness / if b.needs_tool { 100.0 } else { 30.0 };
+    let (speed, harvests) = tool_speed(tool, preferred_tool(state));
+    let can_drop = !b.needs_tool || harvests;
+    let mut per_tick = speed / b.hardness / if can_drop { 30.0 } else { 100.0 };
     if !on_ground {
         per_tick /= 5.0;
     }
+    if per_tick >= 1.0 {
+        return Some(0);
+    }
     Some((1.0 / per_tick).ceil() as u32)
+}
+
+/// Ticks to break a block by hand.
+pub fn break_ticks(state: u16, on_ground: bool) -> Option<u32> {
+    break_ticks_with(state, on_ground, "")
+}
+
+/// Whether a block drops anything when broken with `tool`.
+pub fn harvestable(state: u16, tool: &str) -> bool {
+    let b = block_of(state as u32);
+    !b.needs_tool || tool_speed(tool, preferred_tool(state)).1
 }
 
 #[cfg(test)]
@@ -207,5 +283,11 @@ mod tests {
         assert_eq!(break_ticks(dirt, true), Some(15));
         assert_eq!(break_ticks(dirt, false), Some(75));
         assert_eq!(break_ticks(88, true), None); // bedrock
+        // Stone with a wooden pickaxe: 1.5 / 2 → 23 ticks; and it drops.
+        assert_eq!(break_ticks_with(1, true, "wooden_pickaxe"), Some(23));
+        assert!(harvestable(1, "wooden_pickaxe") && !harvestable(1, ""));
+        let log = crate::world::block::state_of("oak_log", &[]).unwrap();
+        assert_eq!(preferred_tool(log), "axe");
+        assert_eq!(preferred_tool(dirt), "shovel");
     }
 }

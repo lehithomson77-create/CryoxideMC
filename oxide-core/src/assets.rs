@@ -105,6 +105,9 @@ fn load(may_download: bool) -> Result<bool, String> {
         }
     };
     let (set, atlas, items) = build(&zip)?;
+    // Crafting recipes, for singleplayer.
+    let recipe_files = zip.names_under("data/minecraft/recipe/");
+    crate::crafting::set(crate::crafting::load(&|n: &str| zip.read(n), &recipe_files));
     if let Ok(mut i) = ITEM_ATLAS.lock() {
         *i = Some(Arc::new(items));
     }
@@ -254,7 +257,7 @@ impl<'a> Zip<'a> {
             let comment_len = u16_at(data, at + 32).ok_or_else(bad)? as usize;
             let local = u32_at(data, at + 42).ok_or_else(bad)? as usize;
             let name = data.get(at + 46..at + 46 + name_len).ok_or_else(bad)?;
-            if name.starts_with(b"assets/minecraft/") {
+            if name.starts_with(b"assets/minecraft/") || name.starts_with(b"data/minecraft/recipe/") || name.starts_with(b"data/minecraft/tags/item/") {
                 if let Ok(name) = std::str::from_utf8(name) {
                     entries.insert(name.to_string(), Entry { method, local, compressed, size });
                 }
@@ -285,6 +288,12 @@ impl<'a> Zip<'a> {
 
     pub fn has(&self, name: &str) -> bool {
         self.entries.contains_key(name)
+    }
+
+    pub fn names_under(&self, prefix: &str) -> Vec<String> {
+        let mut v: Vec<String> = self.entries.keys().filter(|k| k.starts_with(prefix)).cloned().collect();
+        v.sort();
+        v
     }
 }
 
@@ -1251,6 +1260,7 @@ mod tests {
         ]);
         let z = Zip::parse(&jar).unwrap();
         assert!(!z.has("data/ignored.txt"));
+        assert!(z.names_under("data/minecraft/recipe/").is_empty());
         let (set, atlas, items) = build(&z).unwrap();
         assert_eq!(items.width, 64 * 32);
         assert_eq!(set.quads(1).len(), 6);

@@ -513,6 +513,9 @@ impl Session {
                 }
                 play_cb::SET_HELD_SLOT => {
                     let slot = r.varint()?;
+                    if let Some(game) = &self.game {
+                        game.set_held(slot.clamp(0, 8) as usize);
+                    }
                     emit(Event::HeldSlot { slot });
                 }
                 play_cb::CHUNK_BATCH_FINISHED => {

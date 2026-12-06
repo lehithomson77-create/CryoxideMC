@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 mod assets;
 mod auth;
 mod conn;
+mod crafting;
 mod crypto;
 mod game;
 mod inventory;
@@ -74,6 +75,7 @@ pub struct PlayerView {
 pub struct WorldInfo {
     pub name: String,
     pub seed: String,
+    pub survival: bool,
 }
 
 /// Something the app asks for.
@@ -111,6 +113,8 @@ enum Command {
     Singleplayer {
         name: String,
         seed: Option<String>,
+        #[serde(default)]
+        survival: bool,
     },
     ListWorlds,
     DeleteWorld {
@@ -284,7 +288,7 @@ fn handle(command: Command) {
                 g.click(slot, button, mode);
             }
         }
-        Command::Singleplayer { name, seed } => {
+        Command::Singleplayer { name, seed, survival } => {
             disconnect_current();
             // A number, or any text turned into one (as the game does).
             let seed = seed.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(|s| {
@@ -292,15 +296,15 @@ fn handle(command: Command) {
                     s.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))
                 })
             });
-            thread::spawn(move || local::start(name, seed));
+            thread::spawn(move || local::start(name, seed, survival));
         }
         Command::ListWorlds => {
-            let worlds = local::list().into_iter().map(|(name, seed)| WorldInfo { name, seed: (seed as i64).to_string() }).collect();
+            let worlds = local::list().into_iter().map(|(name, seed, survival)| WorldInfo { name, seed: (seed as i64).to_string(), survival }).collect();
             emit(Event::Worlds { worlds });
         }
         Command::DeleteWorld { name } => {
             local::delete(&name);
-            let worlds = local::list().into_iter().map(|(name, seed)| WorldInfo { name, seed: (seed as i64).to_string() }).collect();
+            let worlds = local::list().into_iter().map(|(name, seed, survival)| WorldInfo { name, seed: (seed as i64).to_string(), survival }).collect();
             emit(Event::Worlds { worlds });
         }
         Command::CloseWindow => {
@@ -550,6 +554,7 @@ pub extern "C" fn oxide_look(dyaw: f32, dpitch: f32) {
 #[no_mangle]
 pub extern "C" fn oxide_select_slot(slot: i32) {
     if let Some(g) = current_game() {
+        g.set_held(slot.clamp(0, 8) as usize);
         g.send(&proto::packets::set_carried_item(slot.clamp(0, 8) as i16));
     }
 }
