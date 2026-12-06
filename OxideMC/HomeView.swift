@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct HomeView: View {
     @ObservedObject private var engine = Engine.shared
@@ -13,6 +14,9 @@ struct HomeView: View {
     @State private var problem: String?
     @State private var menuOpen = false
     @State private var creatingWorld = false
+    @State private var importingWorld = false
+    @State private var importError: String?
+    @State private var sharing: SharedFile?
     @State private var page: MenuPage?
 
     private var offlineNameValid: Bool {
@@ -203,12 +207,33 @@ struct HomeView: View {
                 .swipeActions {
                     Button(role: .destructive) { engine.deleteWorld(world.name) } label: { Label("Delete", systemImage: "trash") }
                 }
+                .swipeActions(edge: .leading) {
+                    Button { shareWorld(world.name) } label: { Label("Back up", systemImage: "square.and.arrow.up") }.tint(.blue)
+                }
+                .contextMenu {
+                    Button { shareWorld(world.name) } label: { Label("Back up or share", systemImage: "square.and.arrow.up") }
+                    Button(role: .destructive) { engine.deleteWorld(world.name) } label: { Label("Delete", systemImage: "trash") }
+                }
             }
             Button { creatingWorld = true } label: { Label("New world", systemImage: "plus.square.on.square") }
+            Button { importingWorld = true } label: { Label("Import a world", systemImage: "square.and.arrow.down") }
         } header: {
             Text("Singleplayer")
         } footer: {
-            Text("Worlds on this device, saved as you play. Survival has mining, crafting and mobs; creative lets you fly and build freely.")
+            Text("Worlds on this device, saved as you play. They're in the Files app (On My iPhone › OxideMC › Worlds) and in your device backups. Swipe right on a world to save a copy anywhere.")
+        }
+        .fileImporter(isPresented: $importingWorld, allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result {
+                importError = engine.importWorld(from: url)
+            }
+        }
+        .alert("Import failed", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importError ?? "")
+        }
+        .sheet(item: $sharing) { file in
+            ShareSheet(items: [file.url])
         }
         .onAppear { engine.listWorlds() }
         .sheet(isPresented: $creatingWorld) {
@@ -217,6 +242,12 @@ struct HomeView: View {
                 engine.playSingleplayer(name: name, seed: seed, survival: survival)
                 inChat = true
             }
+        }
+    }
+
+    private func shareWorld(_ name: String) {
+        if let url = engine.exportWorld(name) {
+            sharing = SharedFile(url: url)
         }
     }
 
@@ -418,4 +449,22 @@ struct SignInSheet: View {
             }
         }
     }
+}
+
+
+/// A file to share, for the share sheet.
+struct SharedFile: Identifiable {
+    let url: URL
+    var id: String { url.path }
+}
+
+/// The system share sheet (AirDrop, Files, iCloud Drive…).
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

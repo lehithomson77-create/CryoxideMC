@@ -46,6 +46,9 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
+        GCSupportsControllerUserInteraction: true
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         GADApplicationIdentifier: ca-app-pub-5008563616917380~9042628254
         SKAdNetworkItems:
           - SKAdNetworkIdentifier: cstr6suwn9.skadnetwork

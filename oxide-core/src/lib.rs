@@ -171,6 +171,10 @@ enum Command {
     /// Where OxideMC keeps downloaded game files (the app's own folder).
     SetDataDir {
         path: String,
+        /// Where saved worlds go (the Files app can see it, and backups
+        /// include it). Worlds in the old place are moved there.
+        #[serde(default)]
+        worlds: Option<String>,
     },
 }
 
@@ -423,8 +427,11 @@ fn handle(command: Command) {
                 s.view_distance = view_distance.clamp(2, 32);
             }
         }
-        Command::SetDataDir { path } => {
+        Command::SetDataDir { path, worlds } => {
             assets::set_data_dir(path.into());
+            if let Some(w) = worlds {
+                local::set_worlds_dir(w.into());
+            }
             // Already downloaded on an earlier sign-in: load it now.
             assets::ensure(false);
         }

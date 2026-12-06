@@ -356,6 +356,7 @@ struct ChatFeed: View {
 struct GameView: View {
     let server: Server
     @ObservedObject private var engine = Engine.shared
+    @ObservedObject private var gamepad = Gamepad.shared
     @StateObject private var controls = TouchControls()
     @Environment(\.dismiss) private var dismiss
     @State private var touch = WorldTouch()
@@ -404,8 +405,12 @@ struct GameView: View {
         .ignoresSafeArea()
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
-        .onAppear { setLandscape(true) }
+        .onAppear {
+            setLandscape(true)
+            Gamepad.shared.start(actions: ControlActions(openChat: { chatOpen = true }, pause: { paused = true }))
+        }
         .onDisappear {
+            Gamepad.shared.stop()
             controls.reset()
             setLandscape(false)
         }
@@ -431,8 +436,17 @@ struct GameView: View {
         return ZStack {
             ChatFeed(lines: engine.lines)
                 .position(x: side + 220, y: geo.size.height - 210)
-            ControlsOverlay(controls: controls, engine: engine,
-                            actions: ControlActions(openChat: { chatOpen = true }, pause: { paused = true }))
+            if gamepad.connected {
+                // A controller is in charge: just the hotbar and bars.
+                VStack(spacing: 4) {
+                    StatusBars(health: engine.health, food: engine.food, armor: engine.armor)
+                    Hotbar(engine: engine) { engine.openInventory() }
+                }
+                .position(x: geo.size.width / 2, y: geo.size.height - 44)
+            } else {
+                ControlsOverlay(controls: controls, engine: engine,
+                                actions: ControlActions(openChat: { chatOpen = true }, pause: { paused = true }))
+            }
         }
     }
 

@@ -2043,8 +2043,34 @@ fn placed_state(item: &str, face: Dir, cursor_y: f32, game: &Game) -> Option<u16
 
 static LOCAL: Mutex<Option<(Arc<LocalWorld>, Arc<Game>)>> = Mutex::new(None);
 
+static WORLDS_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 fn worlds_dir() -> Option<PathBuf> {
+    if let Some(d) = WORLDS_DIR.lock().ok().and_then(|d| d.clone()) {
+        return Some(d);
+    }
     crate::assets::data_dir().map(|d| d.join("worlds"))
+}
+
+/// Keeps worlds in `dir` from now on, moving any from the old place.
+pub fn set_worlds_dir(dir: PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    if let Some(old) = crate::assets::data_dir().map(|d| d.join("worlds")) {
+        if old != dir {
+            if let Ok(entries) = std::fs::read_dir(&old) {
+                for e in entries.flatten() {
+                    let target = dir.join(e.file_name());
+                    if !target.exists() {
+                        let _ = std::fs::rename(e.path(), &target);
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir(&old);
+        }
+    }
+    if let Ok(mut d) = WORLDS_DIR.lock() {
+        *d = Some(dir);
+    }
 }
 
 /// Saved worlds: (folder name, seed, survival).

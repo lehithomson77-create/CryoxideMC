@@ -132,7 +132,11 @@ final class Engine: ObservableObject {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? dir.setResourceValues(values)
-            let data = try? JSONSerialization.data(withJSONObject: ["cmd": "set_data_dir", "path": dir.path])
+            // Saved worlds live in Documents: the Files app shows them and
+            // device backups (iCloud or computer) keep them.
+            let worlds = Engine.worldsFolder
+            try? FileManager.default.createDirectory(at: worlds, withIntermediateDirectories: true)
+            let data = try? JSONSerialization.data(withJSONObject: ["cmd": "set_data_dir", "path": dir.path, "worlds": worlds.path])
             if let data, let json = String(data: data, encoding: .utf8) {
                 json.withCString { oxide_send($0) }
             }
@@ -288,6 +292,51 @@ final class Engine: ObservableObject {
         let fov = d.double(forKey: "fov")
         let dist = d.integer(forKey: "renderDistance")
         send(["cmd": "settings", "fov": fov == 0 ? 70 : fov, "view_distance": dist == 0 ? 8 : dist])
+    }
+
+    static var worldsFolder: URL {
+        (FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory)
+            .appendingPathComponent("Worlds", isDirectory: true)
+    }
+
+    /// A copy of a world as one file to share or keep (.oxideworld).
+    func exportWorld(_ name: String) -> URL? {
+        let source = Engine.worldsFolder.appendingPathComponent(name, isDirectory: true).appendingPathComponent("world.txt")
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).oxideworld")
+        try? FileManager.default.removeItem(at: out)
+        do {
+            try FileManager.default.copyItem(at: source, to: out)
+            return out
+        } catch {
+            return nil
+        }
+    }
+
+    /// Brings in a world file (from Files, AirDrop…). Returns an error message.
+    func importWorld(from url: URL) -> String? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let text = try? String(contentsOf: url, encoding: .utf8), text.hasPrefix("seed ") || text.contains("\nseed ") else {
+            return "That isn't an OxideMC world file."
+        }
+        let base = url.deletingPathExtension().lastPathComponent
+            .filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "_" || $0 == "-" }
+            .trimmingCharacters(in: .whitespaces)
+        var name = base.isEmpty ? "Imported world" : base
+        var n = 2
+        while FileManager.default.fileExists(atPath: Engine.worldsFolder.appendingPathComponent(name).path) {
+            name = "\(base.isEmpty ? "Imported world" : base) \(n)"
+            n += 1
+        }
+        let folder = Engine.worldsFolder.appendingPathComponent(name, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try text.write(to: folder.appendingPathComponent("world.txt"), atomically: true, encoding: .utf8)
+        } catch {
+            return "Couldn't save the world: \(error.localizedDescription)"
+        }
+        listWorlds()
+        return nil
     }
 
     func setSignText(_ edit: SignEdit) {
