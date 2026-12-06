@@ -13,6 +13,8 @@ use crate::proto::registries::ITEMS;
 pub enum Recipe {
     Shaped { w: usize, h: usize, cells: Vec<Option<Vec<u16>>>, result: (u16, i32) },
     Shapeless { ingredients: Vec<Vec<u16>>, result: (u16, i32) },
+    /// Furnace (0), blast furnace (1) or smoker (2): one item in, one out.
+    Cooking { kind: u8, input: Vec<u16>, result: (u16, i32), time: i32 },
 }
 
 static RECIPES: Mutex<Option<Arc<Vec<Recipe>>>> = Mutex::new(None);
@@ -146,10 +148,36 @@ pub fn load(read: &dyn Fn(&str) -> Option<Vec<u8>>, names: &[String]) -> Vec<Rec
                     recipes.push(Recipe::Shapeless { ingredients, result });
                 }
             }
+            "minecraft:smelting" | "minecraft:blasting" | "minecraft:smoking" => {
+                let kind = match kind {
+                    "minecraft:smelting" => 0,
+                    "minecraft:blasting" => 1,
+                    _ => 2,
+                };
+                let default_time = if kind == 0 { 200 } else { 100 };
+                let time = v.get("cookingtime").and_then(|t| t.as_i64()).unwrap_or(default_time) as i32;
+                if let Some(input) = v.get("ingredient").and_then(|i| ingredient(i, &mut tags)) {
+                    recipes.push(Recipe::Cooking { kind, input, result, time: time.max(1) });
+                }
+            }
             _ => {}
         }
     }
     recipes
+}
+
+/// What cooking an item gives in a furnace (`kind` 0), blast furnace (1)
+/// or smoker (2): the result and how long it takes.
+pub fn cook(kind: u8, item: u16) -> Option<((u16, i32), i32)> {
+    let recipes = RECIPES.lock().ok()?.clone()?;
+    cooked(&recipes, kind, item)
+}
+
+pub fn cooked(recipes: &[Recipe], kind: u8, item: u16) -> Option<((u16, i32), i32)> {
+    recipes.iter().find_map(|r| match r {
+        Recipe::Cooking { kind: k, input, result, time } if *k == kind && input.contains(&item) => Some((*result, *time)),
+        _ => None,
+    })
 }
 
 /// What a crafting grid (`size` × `size`, item ids) makes, if anything.
@@ -190,6 +218,7 @@ pub fn matches(recipes: &[Recipe], grid: &[Option<u16>], size: usize) -> Option<
                     }
                 }
             }
+            Recipe::Cooking { .. } => {}
             Recipe::Shapeless { ingredients, result } => {
                 if ingredients.len() != filled.len() {
                     continue;
@@ -224,6 +253,7 @@ mod tests {
         let files: HashMap<&str, &str> = [
             ("data/minecraft/recipe/stick.json", r##"{"type":"minecraft:crafting_shaped","pattern":["#","#"],"key":{"#":"#minecraft:planks"},"result":{"id":"minecraft:stick","count":4}}"##),
             ("data/minecraft/recipe/oak_planks.json", r##"{"type":"minecraft:crafting_shapeless","ingredients":["#minecraft:oak_logs"],"result":{"id":"minecraft:oak_planks","count":4}}"##),
+            ("data/minecraft/recipe/iron_ingot_from_smelting_raw_iron.json", r##"{"type":"minecraft:smelting","ingredient":"minecraft:raw_iron","result":{"id":"minecraft:iron_ingot"},"cookingtime":200}"##),
             ("data/minecraft/tags/item/planks.json", r##"{"values":["minecraft:oak_planks","minecraft:spruce_planks"]}"##),
             ("data/minecraft/tags/item/oak_logs.json", r##"{"values":["minecraft:oak_log","minecraft:oak_wood"]}"##),
         ]
@@ -232,7 +262,9 @@ mod tests {
         let read = |n: &str| files.get(n).map(|s| s.as_bytes().to_vec());
         let names: Vec<String> = files.keys().filter(|k| k.contains("/recipe/")).map(|s| s.to_string()).collect();
         let recipes = load(&read, &names);
-        assert_eq!(recipes.len(), 2);
+        assert_eq!(recipes.len(), 3);
+        assert_eq!(cooked(&recipes, 0, id("raw_iron")), Some(((id("iron_ingot"), 1), 200)));
+        assert_eq!(cooked(&recipes, 1, id("raw_iron")), None);
         // Two planks stacked in the right column of a 2×2 grid: 4 sticks.
         let grid = [None, Some(id("spruce_planks")), None, Some(id("oak_planks"))];
         assert_eq!(matches(&recipes, &grid, 2), Some((id("stick"), 4)));

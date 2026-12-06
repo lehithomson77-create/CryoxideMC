@@ -178,6 +178,7 @@ struct JumpButton: View {
 struct StatusBars: View {
     let health: Float
     let food: Int
+    var armor: Int = 0
 
     private func icon(_ value: Int, _ i: Int, full: String, half: String, empty: String) -> String {
         if value >= (i + 1) * 2 { return full }
@@ -186,6 +187,15 @@ struct StatusBars: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+        if armor > 0 {
+            HStack(spacing: 1) {
+                ForEach(0..<10, id: \.self) { i in
+                    Image(systemName: icon(armor, i, full: "shield.fill", half: "shield.lefthalf.filled", empty: "shield"))
+                        .foregroundStyle(Color(white: 0.85))
+                }
+            }
+        }
         HStack(spacing: 24) {
             HStack(spacing: 1) {
                 ForEach(0..<10, id: \.self) { i in
@@ -200,10 +210,11 @@ struct StatusBars: View {
                 }
             }
         }
+        }
         .font(.system(size: 11, weight: .bold))
         .shadow(color: .black.opacity(0.8), radius: 1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Health \(Int(health)), food \(food)")
+        .accessibilityLabel("Health \(Int(health)), food \(food)" + (armor > 0 ? ", armour \(armor)" : ""))
     }
 }
 
@@ -386,6 +397,7 @@ struct GameView: View {
                 if engine.inventoryOpen { InventoryScreen(engine: engine) }
                 if chatOpen { chatPanel }
                 if paused { pauseMenu }
+                if let message = engine.deathMessage { deathScreen(message) }
             }
         }
         .ignoresSafeArea()
@@ -421,6 +433,34 @@ struct GameView: View {
             ControlsOverlay(controls: controls, engine: engine,
                             actions: ControlActions(openChat: { chatOpen = true }, pause: { paused = true }))
         }
+    }
+
+    /// "You died!": respawn, or leave.
+    private func deathScreen(_ message: String) -> some View {
+        ZStack {
+            Color(red: 0.55, green: 0, blue: 0).opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 16) {
+                Text("You Died!")
+                    .font(.system(size: 44, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 2)
+                Text(message)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .multilineTextAlignment(.center)
+                Button { engine.respawn() } label: {
+                    Text("Respawn").font(.headline).frame(width: 240, height: 44)
+                }
+                .buttonStyle(.borderedProminent).tint(Color(white: 0.35))
+                Button { leave() } label: {
+                    Text(engine.isSingleplayer ? "Title screen" : "Leave server").font(.headline).frame(width: 240, height: 44)
+                }
+                .buttonStyle(.borderedProminent).tint(Color(white: 0.25))
+            }
+            .padding(30)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("You died. \(message)")
     }
 
     private var loading: some View {

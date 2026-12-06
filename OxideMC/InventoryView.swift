@@ -33,6 +33,9 @@ struct InventoryState: Equatable {
     var title = "Inventory"
     var slots: [SlotItem?] = Array(repeating: nil, count: 46)
     var carried: SlotItem?
+    /// Furnaces: cooking progress and fuel left (0...1), -1 elsewhere.
+    var progress: Double = -1
+    var fuel: Double = -1
 }
 
 /// Item icons, cut from the engine's icon atlas once the game's files are
@@ -237,10 +240,10 @@ struct InventoryScreen: View {
                 HStack(spacing: 14) {
                     VStack(spacing: 4) {
                         slot(0)
-                        Image(systemName: "flame.fill").foregroundStyle(.orange)
+                        FuelFlame(amount: inv.fuel)
                         slot(1)
                     }
-                    Image(systemName: "arrow.right").foregroundStyle(.black.opacity(0.6))
+                    CookArrow(amount: inv.progress)
                     slot(2)
                 }
                 playerRows(main: own, hotbar: own + 27)
@@ -380,5 +383,48 @@ func ownSlots(_ menu: String) -> Int {
     case "brewing_stand", "hopper": return 5
     case "beacon", "lectern": return 1
     default: return 27
+    }
+}
+
+
+/// A furnace's flame, filled as far as the fuel has left.
+struct FuelFlame: View {
+    let amount: Double
+
+    var body: some View {
+        ZStack {
+            Image(systemName: "flame.fill").foregroundStyle(.black.opacity(0.25))
+            if amount > 0 {
+                Image(systemName: "flame.fill").foregroundStyle(.orange)
+                    .mask(alignment: .bottom) {
+                        GeometryReader { g in
+                            Rectangle().frame(height: g.size.height * amount).frame(maxHeight: .infinity, alignment: .bottom)
+                        }
+                    }
+            }
+        }
+        .font(.system(size: 20))
+        .accessibilityLabel(amount > 0 ? "Burning" : "Not burning")
+    }
+}
+
+/// A furnace's arrow, filled as far as the item has cooked.
+struct CookArrow: View {
+    let amount: Double
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Image(systemName: "arrow.right").foregroundStyle(.black.opacity(0.3))
+            if amount > 0 {
+                Image(systemName: "arrow.right").foregroundStyle(.white)
+                    .mask(alignment: .leading) {
+                        GeometryReader { g in
+                            Rectangle().frame(width: g.size.width * amount)
+                        }
+                    }
+            }
+        }
+        .font(.system(size: 22, weight: .bold))
+        .accessibilityLabel("Cooking \(Int(max(amount, 0) * 100)) percent")
     }
 }

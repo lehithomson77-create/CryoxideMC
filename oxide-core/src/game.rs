@@ -377,6 +377,8 @@ impl Game {
             return;
         }
         let Some(hit) = self.target() else {
+            // Nothing there: use the item itself (eat, put armour on).
+            self.use_item();
             self.send(&p::punch());
             return;
         };
@@ -391,7 +393,26 @@ impl Game {
         }
         let seq = self.next_sequence();
         self.send(&p::use_item_on(hit.x, hit.y, hit.z, hit.face as u8, cursor, seq));
+        // Not a block (food, armour): the game uses it too, as on nothing.
+        let not_block = self.held_item().map_or(false, |i| crate::world::block::state_of(&i, &[]).is_none());
+        if not_block {
+            self.use_item();
+        }
         self.send(&p::punch());
+    }
+
+    fn use_item(&self) {
+        if self.held_item().is_none() {
+            return;
+        }
+        let (yaw, pitch) = self.player.lock().map(|p| (p.yaw, p.pitch)).unwrap_or_default();
+        let seq = self.next_sequence();
+        self.send(&p::use_item(seq, yaw, pitch));
+    }
+
+    /// The time of day now (0..24000).
+    pub fn day_time(&self) -> f32 {
+        self.day_time.lock().map(|d| d.0).unwrap_or(6000.0)
     }
 
     /// One tick of breaking.

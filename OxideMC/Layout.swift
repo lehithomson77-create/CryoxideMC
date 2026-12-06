@@ -131,7 +131,7 @@ struct LiveControl: View {
             case .jump: JumpButton(controls: controls)
             case .hotbar:
                 VStack(spacing: 4) {
-                    StatusBars(health: engine.health, food: engine.food)
+                    StatusBars(health: engine.health, food: engine.food, armor: engine.armor)
                     Hotbar(engine: engine) { engine.openInventory() }
                 }
             case .chat:

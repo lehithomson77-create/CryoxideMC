@@ -58,6 +58,8 @@ pub struct Player {
     /// Feet or head in water / lava this tick.
     pub in_water: bool,
     pub in_lava: bool,
+    /// Too hungry to sprint.
+    pub tired: bool,
 }
 
 impl Default for Player {
@@ -83,6 +85,7 @@ impl Default for Player {
             no_clip: false,
             in_water: false,
             in_lava: false,
+            tired: false,
         }
     }
 }
@@ -277,7 +280,7 @@ impl Player {
             return;
         }
         self.sneaking = input.sneak && !self.flying;
-        self.sprinting = input.sprint && input.forward > 0.5 && !self.sneaking;
+        self.sprinting = input.sprint && input.forward > 0.5 && !self.sneaking && !self.tired;
 
         // What we're standing in.
         let fluid_at = |y: f64| world.block(self.x.floor() as i32, y.floor() as i32, self.z.floor() as i32).map(shape);

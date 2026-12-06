@@ -22,6 +22,14 @@ pub struct Window {
     pub title: String,
     pub slots: Vec<Option<ItemStack>>,
     pub state: i32,
+    /// Furnace numbers: fuel left, fuel total, cooking done, cooking total.
+    pub data: [i32; 4],
+}
+
+impl Window {
+    pub fn new(id: i32, menu: &str, title: &str, own: usize) -> Window {
+        Window { id, menu: menu.into(), title: title.into(), slots: vec![None; own + 36], state: 0, data: [0; 4] }
+    }
 }
 
 #[derive(Debug)]
@@ -75,6 +83,12 @@ pub struct InventoryView {
     pub slots: Vec<Option<SlotView>>,
     pub carried: Option<SlotView>,
     pub hotbar: Vec<Option<SlotView>>,
+    /// Armour points worn (0–20), for the armour bar.
+    pub armor: i32,
+    /// Furnaces: how far the item has cooked and how much fuel is left
+    /// (0..1), or -1 for other windows.
+    pub progress: f32,
+    pub fuel: f32,
 }
 
 impl Inventory {
@@ -90,6 +104,22 @@ impl Inventory {
             slots,
             carried: view(&self.carried),
             hotbar: self.player[36..45].iter().map(view).collect(),
+            armor: self.player[5..9].iter().flatten().map(|s| crate::survival::armour(s.item_name()).0).sum::<i32>().min(20),
+            progress: self.furnace(2, 3),
+            fuel: self.furnace(0, 1),
+        }
+    }
+
+    fn furnace(&self, a: usize, b: usize) -> f32 {
+        match &self.open {
+            Some(w) if matches!(w.menu.as_str(), "furnace" | "blast_furnace" | "smoker") => {
+                if w.data[b] > 0 {
+                    (w.data[a] as f32 / w.data[b] as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }
+            _ => -1.0,
         }
     }
 
@@ -218,7 +248,7 @@ impl Inventory {
         let title = nbt::read_network(r).map(|t| nbt::component_text(&t)).unwrap_or_default();
         let menu = MENUS.get(menu as usize).copied().unwrap_or("generic_9x3").to_string();
         let own = own_slots(&menu);
-        self.open = Some(Window { id, menu, title, slots: vec![None; own + 36], state: 0 });
+        self.open = Some(Window { id, menu, title, slots: vec![None; own + 36], state: 0, data: [0; 4] });
         self.mirror_to_open();
         Ok(())
     }
@@ -230,6 +260,19 @@ impl Inventory {
                 w.slots[n - 36 + i] = self.player[9 + i].clone();
             }
         }
+    }
+
+    /// `container_set_data`: a furnace's fuel and cooking numbers.
+    pub fn read_data(&mut self, r: &mut Reader) -> WireResult<()> {
+        let window = r.varint()?;
+        let property = r.i16()?;
+        let value = r.i16()?;
+        if let Some(w) = self.open.as_mut().filter(|w| w.id == window) {
+            if let Some(d) = w.data.get_mut(property as usize) {
+                *d = value as i32;
+            }
+        }
+        Ok(())
     }
 
     pub fn close(&mut self) {
@@ -288,7 +331,7 @@ mod tests {
     fn chest_mirrors_player_inventory() {
         let mut inv = Inventory::default();
         inv.player[36] = Some(ItemStack { item: 1, count: 3, ..Default::default() });
-        inv.open = Some(Window { id: 4, menu: "generic_9x3".into(), title: String::new(), slots: vec![None; 63], state: 0 });
+        inv.open = Some(Window { id: 4, menu: "generic_9x3".into(), title: String::new(), slots: vec![None; 63], state: 0, data: [0; 4] });
         inv.mirror_to_open();
         assert_eq!(inv.open.as_ref().unwrap().slots[54].as_ref().unwrap().count, 3);
         inv.set_window_slot(4, 54, None);

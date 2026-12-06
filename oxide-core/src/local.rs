@@ -28,7 +28,7 @@ use crate::world::interact::harvestable;
 use crate::world::model::Dir;
 use crate::world::player::{Input, Player};
 use crate::world::{light, terrain};
-use crate::{emit, Event};
+use crate::{emit, survival, Event};
 
 const START_ITEMS: &[&str] = &[
     "grass_block", "dirt", "stone", "cobblestone", "oak_planks", "oak_log", "glass", "torch", "sand",
@@ -37,8 +37,9 @@ const START_ITEMS: &[&str] = &[
     "bookshelf", "crafting_table", "furnace", "lantern", "sea_lantern", "terracotta", "quartz_block", "obsidian", "chest",
 ];
 
-/// The crafting table's window id.
+/// The crafting table's window id, and any other container's.
 const TABLE: i32 = 1;
+const BOX: i32 = 2;
 
 fn item_id(name: &str) -> Option<u16> {
     ITEMS.iter().position(|n| *n == name).map(|i| i as u16)
@@ -102,12 +103,160 @@ fn max_health(kind: &str) -> f32 {
     }
 }
 
+/// A chest, furnace or other block that keeps items.
+#[derive(Clone, Debug)]
+struct Container {
+    menu: &'static str,
+    slots: Vec<Option<ItemStack>>,
+    /// Furnaces: fuel left and how long this fuel lasts, cooking done and
+    /// how long this item takes (ticks).
+    burn: i32,
+    burn_total: i32,
+    cook: i32,
+    cook_total: i32,
+}
+
+impl Container {
+    fn new(menu: &'static str) -> Container {
+        Container { menu, slots: vec![None; own_size(menu)], burn: 0, burn_total: 0, cook: 0, cook_total: 0 }
+    }
+}
+
+/// Where the shared ender chest is kept.
+const ENDER: (i32, i32, i32) = (0, i32::MIN, 0);
+
+fn own_size(menu: &str) -> usize {
+    match menu {
+        "furnace" | "blast_furnace" | "smoker" => 3,
+        "generic_3x3" => 9,
+        "hopper" => 5,
+        _ => 27,
+    }
+}
+
+/// The window a block opens: (menu, title).
+fn container_of(block: &str) -> Option<(&'static str, &'static str)> {
+    Some(match block {
+        "chest" => ("generic_9x3", "Chest"),
+        "trapped_chest" => ("generic_9x3", "Chest"),
+        "barrel" => ("generic_9x3", "Barrel"),
+        "ender_chest" => ("generic_9x3", "Ender Chest"),
+        "furnace" => ("furnace", "Furnace"),
+        "blast_furnace" => ("blast_furnace", "Blast Furnace"),
+        "smoker" => ("smoker", "Smoker"),
+        "dispenser" => ("generic_3x3", "Dispenser"),
+        "dropper" => ("generic_3x3", "Dropper"),
+        "hopper" => ("hopper", "Hopper"),
+        _ => return None,
+    })
+}
+
+fn cook_kind(menu: &str) -> Option<u8> {
+    match menu {
+        "furnace" => Some(0),
+        "blast_furnace" => Some(1),
+        "smoker" => Some(2),
+        _ => None,
+    }
+}
+
+/// The block's name.
+fn name_of(state: u16) -> &'static str {
+    crate::world::blocks::BLOCKS[crate::world::block::block_index(state as u32)].name
+}
+
+fn prop(state: u16, key: &str) -> Option<&'static str> {
+    crate::world::block::state_props(state as u32).into_iter().find(|(k, _)| *k == key).map(|(_, v)| v)
+}
+
+/// The same block with one property changed.
+fn with_prop(state: u16, key: &str, value: &str) -> Option<u16> {
+    let mut props = crate::world::block::state_props(state as u32);
+    for p in props.iter_mut() {
+        if p.0 == key {
+            p.1 = Box::leak(value.to_string().into_boxed_str());
+        }
+    }
+    let props: Vec<(&str, &str)> = props.iter().map(|(k, v)| (*k, *v)).collect();
+    state_of(name_of(state), &props)
+}
+
+fn facing_offset(f: &str) -> (i32, i32) {
+    match f {
+        "north" => (0, -1),
+        "south" => (0, 1),
+        "west" => (-1, 0),
+        _ => (1, 0),
+    }
+}
+
+/// The other half of a bed, door or tall plant.
+fn partner(state: u16, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
+    let name = name_of(state);
+    if name.ends_with("_bed") {
+        let (dx, dz) = facing_offset(prop(state, "facing")?);
+        return Some(if prop(state, "part")? == "foot" { (x + dx, y, z + dz) } else { (x - dx, y, z - dz) });
+    }
+    match prop(state, "half")? {
+        "upper" => Some((x, y - 1, z)),
+        "lower" => Some((x, y + 1, z)),
+        _ => None,
+    }
+}
+
+fn player_name() -> String {
+    crate::ACCOUNT.lock().ok().and_then(|a| a.as_ref().map(|a| a.name.clone())).filter(|n| !n.is_empty()).unwrap_or_else(|| "Player".into())
+}
+
+/// An item lying on the ground.
+struct Dropped {
+    stack: ItemStack,
+    body: Player,
+    age: u32,
+    delay: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    Player,
+    Table,
+    Box,
+    Furnace,
+}
+
+/// Puts a stack into the first slots in `range` that take it (filling
+/// matching stacks first). Returns what's left.
+fn move_into(slots: &mut [Option<ItemStack>], mut stack: ItemStack, range: &[usize]) -> Option<ItemStack> {
+    let max = survival::max_stack(stack.item_name());
+    for &j in range {
+        if let Some(s) = slots[j].as_mut() {
+            if s.item == stack.item && s.damage == stack.damage && s.count < max {
+                let add = stack.count.min(max - s.count);
+                s.count += add;
+                stack.count -= add;
+                if stack.count == 0 {
+                    return None;
+                }
+            }
+        }
+    }
+    for &j in range {
+        if slots[j].is_none() {
+            slots[j] = Some(stack);
+            return None;
+        }
+    }
+    Some(stack)
+}
+
 pub struct LocalWorld {
     pub name: String,
     seed: u64,
     survival: bool,
     dir: PathBuf,
     spawn: (f64, f64, f64),
+    /// The bed the player last slept in (or tapped).
+    bed: Mutex<Option<(i32, i32, i32)>>,
     /// Changed blocks: position → state.
     edits: Mutex<HashMap<(i32, i32, i32), u16>>,
     loaded: Mutex<HashSet<(i32, i32)>>,
@@ -116,8 +265,24 @@ pub struct LocalWorld {
     /// Chunks whose light needs working out again (a block changed).
     relight: Mutex<HashSet<(i32, i32)>>,
     health: Mutex<f32>,
+    hunger: Mutex<survival::Hunger>,
+    /// What last hurt the player (for the death message).
+    cause: Mutex<survival::Cause>,
+    dead: AtomicBool,
+    /// Eating: the item, ticks left, and the hotbar slot it's in.
+    eating: Mutex<Option<(String, u32, usize)>>,
+    /// Last tick's position, for how tiring moving is.
+    moved: Mutex<Option<(f64, f64, bool)>>,
+    /// Breath left underwater (ticks, 300 full).
+    air: AtomicI32,
+    /// The last tap opened or switched something: the item isn't used too.
+    used_block: AtomicBool,
     fall_start: Mutex<Option<f64>>,
     mobs: Mutex<HashMap<i32, Mob>>,
+    drops: Mutex<HashMap<i32, Dropped>>,
+    containers: Mutex<HashMap<(i32, i32, i32), Container>>,
+    /// The container whose window is open.
+    open_box: Mutex<Option<(i32, i32, i32)>>,
     next_id: AtomicI32,
     dice: Mutex<Dice>,
     /// The game's own world generation (None: OxideMC's simple one).
@@ -133,16 +298,33 @@ impl LocalWorld {
         let _ = std::fs::create_dir_all(&self.dir);
         let (x, y, z, yaw, pitch) = game.player.lock().map(|p| (p.x, p.y, p.z, p.yaw, p.pitch)).unwrap_or_default();
         let health = self.health.lock().map(|h| *h).unwrap_or(20.0);
+        let h = self.hunger.lock().map(|h| *h).unwrap_or_default();
         let mut out = format!(
-            "seed {}\nmode {}\ngen {}\nplayer {x} {y} {z} {yaw} {pitch}\nhealth {health}\n",
+            "seed {}\nmode {}\ngen {}\nplayer {x} {y} {z} {yaw} {pitch}\nhealth {health}\nfood {} {}\ntime {}\n",
             self.seed,
             if self.survival { "survival" } else { "creative" },
-            if self.gen.is_some() { "vanilla" } else { "classic" }
+            if self.gen.is_some() { "vanilla" } else { "classic" },
+            h.food,
+            h.saturation,
+            game.day_time() as i64,
         );
+        if let Some((bx, by, bz)) = self.bed.lock().ok().and_then(|b| *b) {
+            out.push_str(&format!("bed {bx} {by} {bz}\n"));
+        }
         if let Ok(inv) = game.inventory.lock() {
             for (i, s) in inv.player.iter().enumerate() {
                 if let Some(s) = s {
-                    out.push_str(&format!("item {i} {} {}\n", s.item_name(), s.count));
+                    out.push_str(&format!("item {i} {} {} {}\n", s.item_name(), s.count, s.damage));
+                }
+            }
+        }
+        if let Ok(boxes) = self.containers.lock() {
+            for ((bx, by, bz), c) in boxes.iter() {
+                out.push_str(&format!("box {bx} {by} {bz} {} {} {} {} {}\n", c.menu, c.burn, c.burn_total, c.cook, c.cook_total));
+                for (i, s) in c.slots.iter().enumerate() {
+                    if let Some(s) = s {
+                        out.push_str(&format!("slot {bx} {by} {bz} {i} {} {} {}\n", s.item_name(), s.count, s.damage));
+                    }
                 }
             }
         }
@@ -175,6 +357,15 @@ impl LocalWorld {
         }
     }
 
+    fn food(&self) -> i32 {
+        self.hunger.lock().map(|h| h.food).unwrap_or(20)
+    }
+
+    fn emit_health(&self) {
+        let h = self.health.lock().map(|h| *h).unwrap_or(20.0);
+        emit(Event::Health { health: h, food: self.food() });
+    }
+
     fn set_health(&self, game: &Game, h: f32) {
         let h = h.clamp(0.0, 20.0);
         let changed = self
@@ -187,77 +378,214 @@ impl LocalWorld {
             })
             .unwrap_or(false);
         if changed {
-            emit(Event::Health { health: h, food: 20 });
+            self.emit_health();
         }
         if h <= 0.0 {
             self.die(game);
         }
     }
 
-    fn hurt_player(&self, game: &Game, amount: f32) {
-        if !self.survival || amount <= 0.0 {
+    fn hurt_player(&self, game: &Game, amount: f32, cause: survival::Cause) {
+        if !self.survival || amount <= 0.0 || self.dead.load(Ordering::SeqCst) {
             return;
+        }
+        let mut amount = amount;
+        if !cause.ignores_armour() {
+            // Armour takes some of it, and wears down.
+            let Ok(mut inv) = game.inventory.lock() else { return };
+            let (mut points, mut tough) = (0, 0.0);
+            for s in inv.player[5..9].iter().flatten() {
+                let (p, t) = survival::armour(s.item_name());
+                points += p;
+                tough += t;
+            }
+            if points > 0 {
+                amount = survival::after_armour(amount, points, tough);
+                let wear = ((amount / 4.0) as i32).max(1);
+                for slot in 5..9 {
+                    let broke = match inv.player[slot].as_mut() {
+                        Some(s) if s.max_damage > 0 => {
+                            s.damage += wear;
+                            s.damage >= s.max_damage
+                        }
+                        _ => false,
+                    };
+                    if broke {
+                        inv.player[slot] = None;
+                        sound::play("entity.item.break", 1.0, 1.0);
+                    }
+                }
+                drop(inv);
+                game.emit_inventory();
+            }
+        }
+        if let Ok(mut c) = self.cause.lock() {
+            *c = cause;
+        }
+        if let Ok(mut h) = self.hunger.lock() {
+            h.exhaust(0.1);
         }
         let h = self.health.lock().map(|h| *h).unwrap_or(20.0);
         sound::play("entity.player.hurt", 1.0, 1.0);
         self.set_health(game, h - amount);
     }
 
+    /// Dying: everything carried falls where the player was, and the death
+    /// screen shows until they respawn.
     fn die(&self, game: &Game) {
-        emit(Event::Chat { text: "You died! Back to where you started.".into(), kind: "system".into() });
-        if let Ok(mut p) = game.player.lock() {
-            p.x = self.spawn.0;
-            p.y = self.spawn.1;
-            p.z = self.spawn.2;
-            p.vx = 0.0;
-            p.vy = 0.0;
-            p.vz = 0.0;
-            p.prev = (p.x, p.y, p.z);
+        if self.dead.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let cause = self.cause.lock().map(|c| *c).unwrap_or(survival::Cause::Generic);
+        let message = cause.message(&player_name());
+        let (px, py, pz) = game.player.lock().map(|p| (p.x, p.y, p.z)).unwrap_or_default();
+        let mut items = Vec::new();
+        if let Ok(mut inv) = game.inventory.lock() {
+            for s in inv.player.iter_mut() {
+                if let Some(s) = s.take() {
+                    items.push(s);
+                }
+            }
+            if let Some(c) = inv.carried.take() {
+                items.push(c);
+            }
+            if let Some(w) = inv.open.as_mut().filter(|w| w.id == TABLE) {
+                for s in w.slots.iter_mut().skip(1).take(9) {
+                    if let Some(s) = s.take() {
+                        items.push(s);
+                    }
+                }
+            }
+            inv.open = None;
+        }
+        if let Ok(mut o) = self.open_box.lock() {
+            *o = None;
+        }
+        // Falling into the void takes the items with you.
+        if py > (terrain::MIN_Y - 64) as f64 {
+            for s in items {
+                self.drop_item(game, s, (px, py + 0.5, pz), None, 40);
+            }
+        }
+        game.emit_inventory();
+        if let Ok(mut e) = self.eating.lock() {
+            *e = None;
         }
         if let Ok(mut f) = self.fall_start.lock() {
             *f = None;
         }
+        emit(Event::Chat { text: message.clone(), kind: "system".into() });
+        emit(Event::CloseScreen {});
+        emit(Event::Died { message });
+    }
+
+    /// Back to the bed (or the world's spawn) after dying.
+    fn respawn(&self, game: &Game) {
+        if !self.dead.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let bed = self.bed.lock().ok().and_then(|b| *b);
+        let at_bed = bed.filter(|&(x, y, z)| game.world.lock().ok().and_then(|w| w.block(x, y, z)).map_or(true, |s| name_of(s).ends_with("_bed")));
+        if bed.is_some() && at_bed.is_none() {
+            emit(Event::Chat { text: "You have no home bed, or it was obstructed".into(), kind: "system".into() });
+            if let Ok(mut b) = self.bed.lock() {
+                *b = None;
+            }
+        }
+        let (x, y, z) = match at_bed {
+            Some((bx, by, bz)) => (bx as f64 + 0.5, by as f64 + 0.6, bz as f64 + 0.5),
+            None => self.spawn,
+        };
+        if let Ok(mut p) = game.player.lock() {
+            p.x = x;
+            p.y = y;
+            p.z = z;
+            p.vx = 0.0;
+            p.vy = 0.0;
+            p.vz = 0.0;
+            p.prev = (x, y, z);
+        }
         if let Ok(mut h) = self.health.lock() {
             *h = 20.0;
         }
-        emit(Event::Health { health: 20.0, food: 20 });
+        if let Ok(mut h) = self.hunger.lock() {
+            *h = survival::Hunger::default();
+        }
+        if let Ok(mut m) = self.moved.lock() {
+            *m = None;
+        }
+        self.air.store(300, Ordering::SeqCst);
+        self.emit_health();
+        self.dirty.store(true, Ordering::SeqCst);
     }
 
-    /// Puts items into the player's inventory (hotbar first). Returns what
-    /// didn't fit.
-    fn give(&self, game: &Game, name: &str, mut count: i32) -> i32 {
-        let Some(item) = item_id(name) else { return count };
-        {
-            let Ok(mut inv) = game.inventory.lock() else { return count };
+    /// Puts a stack into the player's inventory (hotbar first). Returns
+    /// what didn't fit.
+    fn give_stack(&self, game: &Game, stack: ItemStack) -> Option<ItemStack> {
+        let left = {
+            let Ok(mut inv) = game.inventory.lock() else { return Some(stack) };
             let order: Vec<usize> = (36..45).chain(9..36).collect();
-            for &i in &order {
-                if let Some(s) = inv.player[i].as_mut() {
-                    if s.item == item && s.count < 64 {
-                        let add = count.min(64 - s.count);
-                        s.count += add;
-                        count -= add;
-                    }
-                }
-                if count == 0 {
-                    break;
-                }
-            }
-            for &i in &order {
-                if count == 0 {
-                    break;
-                }
-                if inv.player[i].is_none() {
-                    let add = count.min(64);
-                    inv.player[i] = Some(ItemStack { item, count: add, ..Default::default() });
-                    count -= add;
-                }
-            }
+            let left = move_into(&mut inv.player, stack, &order);
             if inv.open.is_some() {
                 inv.mirror_to_open();
             }
-        }
+            left
+        };
         game.emit_inventory();
-        count
+        left
+    }
+
+    /// Puts items into the player's inventory. Returns how many didn't fit.
+    fn give(&self, game: &Game, name: &str, count: i32) -> i32 {
+        let Some(item) = item_id(name) else { return count };
+        let max = survival::max_stack(name);
+        let mut left = 0;
+        let mut count = count;
+        while count > 0 {
+            let n = count.min(max);
+            count -= n;
+            if let Some(rest) = self.give_stack(game, survival::stack(item, n)) {
+                left += rest.count;
+            }
+        }
+        left
+    }
+
+    /// Items that didn't fit go on the ground by the player.
+    fn give_or_drop(&self, game: &Game, name: &str, count: i32) {
+        let left = self.give(game, name, count);
+        if left > 0 {
+            if let Some(item) = item_id(name) {
+                let (x, y, z) = game.player.lock().map(|p| (p.x, p.y + 0.5, p.z)).unwrap_or_default();
+                self.drop_item(game, survival::stack(item, left), (x, y, z), None, 10);
+            }
+        }
+    }
+
+    /// Puts an item on the ground. `toward`: thrown that way (yaw).
+    fn drop_item(&self, game: &Game, stack: ItemStack, at: (f64, f64, f64), toward: Option<(f32, f32)>, delay: u32) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let mut body = Player { x: at.0, y: at.1, z: at.2, prev: at, placed: true, ..Default::default() };
+        match toward {
+            Some((yaw, pitch)) => {
+                let (y, p) = (yaw.to_radians() as f64, pitch.to_radians() as f64);
+                body.vx = -y.sin() * p.cos() * 0.3;
+                body.vz = y.cos() * p.cos() * 0.3;
+                body.vy = -p.sin() * 0.3 + 0.1;
+            }
+            None => {
+                body.vx = (self.roll() - 0.5) * 0.2;
+                body.vz = (self.roll() - 0.5) * 0.2;
+                body.vy = 0.2;
+            }
+        }
+        if let Ok(mut es) = game.entities.lock() {
+            let pos = [at.0, at.1, at.2];
+            es.list.insert(id, Entity { id, uuid: id as u128, kind: kind_id("item"), target: pos, pos, prev: pos, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, swing: 0.0, amount: 0.0 });
+        }
+        if let Ok(mut d) = self.drops.lock() {
+            d.insert(id, Dropped { stack, body, age: 0, delay });
+        }
     }
 
     /// Uses up one of the held item (survival).
@@ -280,15 +608,80 @@ impl LocalWorld {
         game.emit_inventory();
     }
 
+    /// Wears down the held tool.
+    fn wear_held(&self, game: &Game, amount: i32) {
+        if !self.survival {
+            return;
+        }
+        let slot = 36 + game.held_slot();
+        let broke = {
+            let Ok(mut inv) = game.inventory.lock() else { return };
+            let broke = match inv.player[slot].as_mut() {
+                Some(s) if s.max_damage > 0 => {
+                    s.damage += amount;
+                    s.damage >= s.max_damage
+                }
+                _ => return,
+            };
+            if broke {
+                inv.player[slot] = None;
+            }
+            broke
+        };
+        if broke {
+            sound::play("entity.item.break", 1.0, 1.0);
+        }
+        game.emit_inventory();
+    }
+
+    /// Takes a container out of the world (its block is gone): its items
+    /// fall out.
+    fn spill(&self, game: &Game, x: i32, y: i32, z: i32) {
+        let Some(c) = self.containers.lock().ok().and_then(|mut b| b.remove(&(x, y, z))) else { return };
+        if self.open_box.lock().map(|o| *o == Some((x, y, z))).unwrap_or(false) {
+            if let Ok(mut o) = self.open_box.lock() {
+                *o = None;
+            }
+            if let Ok(mut inv) = game.inventory.lock() {
+                inv.open = None;
+            }
+            emit(Event::CloseScreen {});
+        }
+        for s in c.slots.into_iter().flatten() {
+            self.drop_item(game, s, (x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5), None, 10);
+        }
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
     /// A block broken by the player: gone, saved, and (survival) dropped
     /// into the inventory.
     fn broke(&self, game: &Game, x: i32, y: i32, z: i32, state: u16) {
         game.set_block(x, y, z, 0);
         self.record(x, y, z, 0);
+        self.spill(game, x, y, z);
+        // Beds, doors and tall plants go in one piece.
+        let mut drop_state = state;
+        if let Some((ox, oy, oz)) = partner(state, x, y, z) {
+            let other = game.world.lock().ok().and_then(|w| w.block(ox, oy, oz)).unwrap_or(0);
+            if other != 0 && name_of(other) == name_of(state) {
+                game.set_block(ox, oy, oz, 0);
+                self.record(ox, oy, oz, 0);
+                let lower = prop(state, "half") == Some("upper") || prop(state, "part") == Some("head");
+                if lower {
+                    drop_state = other;
+                }
+            }
+        }
         if self.survival {
             let tool = game.held_item().unwrap_or_default();
-            if let Some((item, n)) = drop_of(state, &tool, self.roll()) {
-                self.give(game, &item, n);
+            if let Some((item, n)) = drop_of(drop_state, &tool, self.roll()) {
+                self.give_or_drop(game, &item, n);
+            }
+            if block_of(state as u32).hardness > 0.0 {
+                self.wear_held(game, if tool.ends_with("_sword") { 2 } else { 1 });
+            }
+            if let Ok(mut h) = self.hunger.lock() {
+                h.exhaust(0.005);
             }
         }
     }
@@ -297,22 +690,36 @@ impl LocalWorld {
     pub fn handle(&self, game: &Game, packet: &[u8]) {
         let mut r = Reader::new(packet);
         let Ok(id) = r.varint() else { return };
+        if self.dead.load(Ordering::SeqCst) {
+            if id == play_sb::CLIENT_COMMAND {
+                self.respawn(game);
+            }
+            return;
+        }
         match id {
             play_sb::PLAYER_ACTION => {
                 let (Ok(action), Ok(pos)) = (r.varint(), r.i64()) else { return };
                 let (x, y, z) = crate::world::chunk::unpack_block_pos(pos);
                 if action == 3 || action == 4 {
-                    // Dropping the held item: it's gone (no item entities yet).
+                    // Throwing the held item.
                     let slot = 36 + game.held_slot();
-                    if let Ok(mut inv) = game.inventory.lock() {
-                        if action == 3 {
-                            inv.player[slot] = None;
-                        } else if let Some(s) = inv.player[slot].as_mut() {
-                            s.count -= 1;
-                            if s.count <= 0 {
-                                inv.player[slot] = None;
+                    let thrown = {
+                        let Ok(mut inv) = game.inventory.lock() else { return };
+                        let t = match inv.player[slot].as_mut() {
+                            Some(s) if action == 4 && s.count > 1 => {
+                                s.count -= 1;
+                                Some(ItemStack { count: 1, ..s.clone() })
                             }
+                            _ => inv.player[slot].take(),
+                        };
+                        if inv.open.is_some() {
+                            inv.mirror_to_open();
                         }
+                        t
+                    };
+                    if let Some(s) = thrown {
+                        let (px, py, pz, yaw, pitch) = game.player.lock().map(|p| (p.x, p.y + 1.3, p.z, p.yaw, p.pitch)).unwrap_or_default();
+                        self.drop_item(game, s, (px, py, pz), Some((yaw, pitch)), 40);
                     }
                     game.emit_inventory();
                     return;
@@ -343,9 +750,9 @@ impl LocalWorld {
                 let (hx, hy, hz) = crate::world::chunk::unpack_block_pos(pos);
                 let target = game.world.lock().ok().and_then(|w| w.block(hx, hy, hz)).unwrap_or(0);
                 let sneaking = game.player.lock().map(|p| p.sneaking).unwrap_or(false);
-                let target_name = crate::world::blocks::BLOCKS[crate::world::block::block_index(target as u32)].name;
-                if !sneaking && target_name == "crafting_table" {
-                    self.open_table(game);
+                let interacted = !sneaking && self.interact(game, hx, hy, hz, target);
+                self.used_block.store(interacted, Ordering::SeqCst);
+                if interacted {
                     return;
                 }
                 let Some(item) = game.held_item() else { return };
@@ -360,6 +767,7 @@ impl LocalWorld {
                 let (dx, dy, dz) = dir.offset();
                 let (x, y, z) = (hx + dx, hy + dy, hz + dz);
                 let Some(state) = placed_state(&item, dir, cursor_y, game) else { return };
+                let free = |x: i32, y: i32, z: i32| game.world.lock().ok().and_then(|w| w.block(x, y, z)).map(|s| s == 0 || shape(s).is_liquid()).unwrap_or(false);
                 // Not inside the player.
                 let blocked = game
                     .player
@@ -370,14 +778,36 @@ impl LocalWorld {
                             && (y as f64) < p.y + p.height() && (y as f64 + 1.0) > p.y
                     })
                     .unwrap_or(false);
-                let empty = game.world.lock().ok().and_then(|w| w.block(x, y, z)).map(|s| s == 0 || shape(s).is_liquid()).unwrap_or(false);
                 let solid = !matches!(shape(state), Shape::Air | Shape::Hidden | Shape::Water | Shape::Lava);
-                if (blocked && solid) || !empty {
+                if (blocked && solid) || !free(x, y, z) {
                     return;
+                }
+                // Beds, doors and tall plants take two blocks.
+                let second = if item.ends_with("_bed") {
+                    let (fx, fz) = facing_offset(prop(state, "facing").unwrap_or("south"));
+                    state_of(&item, &[("facing", prop(state, "facing").unwrap_or("south")), ("part", "head")]).map(|s| ((x + fx, y, z + fz), s))
+                } else if prop(state, "half") == Some("lower") {
+                    with_prop(state, "half", "upper").map(|s| ((x, y + 1, z), s))
+                } else {
+                    None
+                };
+                if let Some(((sx, sy, sz), _)) = second {
+                    if !free(sx, sy, sz) {
+                        return;
+                    }
                 }
                 game.server_block(x, y, z, state);
                 self.record(x, y, z, state);
+                if let Some(((sx, sy, sz), s2)) = second {
+                    game.server_block(sx, sy, sz, s2);
+                    self.record(sx, sy, sz, s2);
+                }
                 self.use_held(game);
+            }
+            play_sb::USE_ITEM => {
+                if !self.used_block.swap(false, Ordering::SeqCst) {
+                    self.use_item(game);
+                }
             }
             play_sb::ATTACK => {
                 let Ok(target) = r.varint() else { return };
@@ -393,21 +823,219 @@ impl LocalWorld {
         }
     }
 
+    /// Tapping a block that does something. True if it did.
+    fn interact(&self, game: &Game, x: i32, y: i32, z: i32, state: u16) -> bool {
+        let name = name_of(state);
+        if name == "crafting_table" {
+            self.open_table(game);
+            return true;
+        }
+        if let Some((menu, title)) = container_of(name) {
+            // A chest won't open with a solid block on top.
+            if name.ends_with("chest") {
+                let above = game.world.lock().ok().and_then(|w| w.block(x, y + 1, z)).unwrap_or(0);
+                if shape(above) == Shape::Cube {
+                    return true;
+                }
+            }
+            let key = if name == "ender_chest" { ENDER } else { (x, y, z) };
+            self.open_container(game, key, menu, title);
+            if name.ends_with("chest") {
+                sound::play(if name == "ender_chest" { "block.ender_chest.open" } else { "block.chest.open" }, 0.5, 1.0);
+            } else if name == "barrel" {
+                sound::play("block.barrel.open", 0.5, 1.0);
+            }
+            return true;
+        }
+        if name.ends_with("_bed") {
+            self.sleep(game, x, y, z);
+            return true;
+        }
+        let toggles = (name.ends_with("_door") || name.ends_with("_trapdoor") || name.ends_with("_fence_gate")) && !name.starts_with("iron_");
+        if toggles {
+            let open = prop(state, "open") == Some("true");
+            let value = if open { "false" } else { "true" };
+            if let Some(s) = with_prop(state, "open", value) {
+                game.server_block(x, y, z, s);
+                self.record(x, y, z, s);
+            }
+            if let Some((ox, oy, oz)) = partner(state, x, y, z) {
+                let other = game.world.lock().ok().and_then(|w| w.block(ox, oy, oz)).unwrap_or(0);
+                if name_of(other) == name {
+                    if let Some(s) = with_prop(other, "open", value) {
+                        game.server_block(ox, oy, oz, s);
+                        self.record(ox, oy, oz, s);
+                    }
+                }
+            }
+            let kind = if name.ends_with("_trapdoor") {
+                "trapdoor"
+            } else if name.ends_with("_fence_gate") {
+                "fence_gate"
+            } else {
+                "door"
+            };
+            let what = if open { "close" } else { "open" };
+            let wood = name.split('_').next().unwrap_or("");
+            let event = if kind == "fence_gate" {
+                format!("block.fence_gate.{what}")
+            } else if wood == "bamboo" || wood == "cherry" {
+                format!("block.{wood}_wood_{kind}.{what}")
+            } else if name.contains("copper") {
+                format!("block.copper_{kind}.{what}")
+            } else {
+                format!("block.wooden_{kind}.{what}")
+            };
+            sound::play(&event, 1.0, 1.0);
+            return true;
+        }
+        if name == "lever" {
+            let on = prop(state, "powered") == Some("true");
+            if let Some(s) = with_prop(state, "powered", if on { "false" } else { "true" }) {
+                game.server_block(x, y, z, s);
+                self.record(x, y, z, s);
+            }
+            sound::play("block.lever.click", 0.3, if on { 0.5 } else { 0.6 });
+            return true;
+        }
+        false
+    }
+
+    /// Tapping a bed: it becomes the place to come back to, and at night
+    /// the player sleeps until morning.
+    fn sleep(&self, game: &Game, x: i32, y: i32, z: i32) {
+        if let Ok(mut b) = self.bed.lock() {
+            *b = Some((x, y, z));
+        }
+        self.dirty.store(true, Ordering::SeqCst);
+        let t = game.day_time();
+        let say = |text: &str| emit(Event::Chat { text: text.into(), kind: "system".into() });
+        if !(12542.0..23460.0).contains(&t) {
+            say("Respawn point set. You can only sleep at night.");
+            return;
+        }
+        let monsters = self
+            .mobs
+            .lock()
+            .map(|m| m.values().any(|m| m.hostile && (m.body.x - x as f64).abs() < 8.0 && (m.body.y - y as f64).abs() < 5.0 && (m.body.z - z as f64).abs() < 8.0))
+            .unwrap_or(false);
+        if monsters {
+            say("You may not rest now; there are monsters nearby");
+            return;
+        }
+        game.set_day_time(0, 1.0);
+        // Monsters out in the sun don't last.
+        say("Respawn point set. Good morning!");
+    }
+
+    /// Using the held item on nothing: eating, or putting armour on.
+    fn use_item(&self, game: &Game) {
+        let Some(item) = game.held_item() else { return };
+        let slot = game.held_slot();
+        if let Some(armour) = survival::armour_slot(&item) {
+            if let Ok(mut inv) = game.inventory.lock() {
+                let held = inv.player[36 + slot].take();
+                let worn = inv.player[armour].take();
+                inv.player[armour] = held;
+                inv.player[36 + slot] = worn;
+                if inv.open.is_some() {
+                    inv.mirror_to_open();
+                }
+            }
+            sound::play("item.armor.equip_generic", 1.0, 1.0);
+            game.emit_inventory();
+            return;
+        }
+        if survival::food(&item).is_some() && self.survival && (self.food() < 20 || survival::always_edible(&item)) {
+            if let Ok(mut e) = self.eating.lock() {
+                if e.is_none() {
+                    *e = Some((item.clone(), survival::eat_ticks(&item), slot));
+                }
+            }
+        }
+    }
+
+    /// One tick of eating: it takes a moment, then the food is gone.
+    fn tick_eating(&self, game: &Game, tick: u64) {
+        let Some((item, left, slot)) = self.eating.lock().ok().and_then(|e| e.clone()) else { return };
+        // Switched away: stop.
+        if game.held_slot() != slot || game.held_item().as_deref() != Some(item.as_str()) {
+            if let Ok(mut e) = self.eating.lock() {
+                *e = None;
+            }
+            return;
+        }
+        if tick % 4 == 0 {
+            sound::play(if item == "honey_bottle" { "item.honey_bottle.drink" } else { "entity.generic.eat" }, 0.5, 0.9 + self.roll() as f32 * 0.2);
+        }
+        if left > 1 {
+            if let Ok(mut e) = self.eating.lock() {
+                *e = Some((item, left - 1, slot));
+            }
+            return;
+        }
+        if let Ok(mut e) = self.eating.lock() {
+            *e = None;
+        }
+        if let Some((points, modifier)) = survival::food(&item) {
+            if let Ok(mut h) = self.hunger.lock() {
+                h.eat(points, modifier);
+            }
+        }
+        self.use_held(game);
+        if let Some(back) = survival::leftover(&item) {
+            self.give_or_drop(game, back, 1);
+        }
+        match item.as_str() {
+            "golden_apple" => {
+                let h = self.health.lock().map(|h| *h).unwrap_or(20.0);
+                self.set_health(game, h + 4.0);
+            }
+            "enchanted_golden_apple" => self.set_health(game, 20.0),
+            _ => {}
+        }
+        sound::play("entity.player.burp", 0.5, 1.0);
+        self.emit_health();
+    }
+
     fn open_table(&self, game: &Game) {
         if let Ok(mut inv) = game.inventory.lock() {
-            inv.open = Some(Window { id: TABLE, menu: "crafting".into(), title: "Crafting".into(), slots: vec![None; 46], state: 0 });
+            inv.open = Some(Window::new(TABLE, "crafting", "Crafting", 10));
             inv.mirror_to_open();
         }
         game.emit_inventory();
         emit(Event::OpenScreen {});
     }
 
-    /// Hands back whatever is left in a crafting grid (and on the cursor).
+    fn open_container(&self, game: &Game, key: (i32, i32, i32), menu: &'static str, title: &str) {
+        let c = {
+            let Ok(mut boxes) = self.containers.lock() else { return };
+            boxes.entry(key).or_insert_with(|| Container::new(menu)).clone()
+        };
+        if let Ok(mut inv) = game.inventory.lock() {
+            let mut w = Window::new(BOX, menu, title, c.slots.len());
+            for (i, s) in c.slots.iter().enumerate() {
+                w.slots[i] = s.clone();
+            }
+            w.data = [c.burn, c.burn_total, c.cook, c.cook_total];
+            inv.open = Some(w);
+            inv.mirror_to_open();
+        }
+        if let Ok(mut o) = self.open_box.lock() {
+            *o = Some(key);
+        }
+        game.emit_inventory();
+        emit(Event::OpenScreen {});
+    }
+
+    /// Hands back whatever is left in a crafting grid (and on the cursor),
+    /// and puts a container's items away.
     fn close_grid(&self, game: &Game) {
         let mut back = Vec::new();
+        let open_box = self.open_box.lock().ok().and_then(|mut o| o.take());
         if let Ok(mut inv) = game.inventory.lock() {
             match inv.open.as_mut() {
-                Some(w) => {
+                Some(w) if w.id == TABLE => {
                     for i in 1..10.min(w.slots.len()) {
                         if let Some(s) = w.slots[i].take() {
                             back.push(s);
@@ -415,6 +1043,7 @@ impl LocalWorld {
                     }
                     w.slots[0] = None;
                 }
+                Some(_) => {}
                 None => {
                     for i in 1..5 {
                         if let Some(s) = inv.player[i].take() {
@@ -428,141 +1057,477 @@ impl LocalWorld {
                 back.push(c);
             }
         }
+        if let Some(key) = open_box {
+            if key == ENDER {
+                sound::play("block.ender_chest.close", 0.5, 1.0);
+            } else {
+                let state = game.world.lock().ok().and_then(|w| w.block(key.0, key.1, key.2)).unwrap_or(0);
+                match name_of(state) {
+                    "chest" | "trapped_chest" => sound::play("block.chest.close", 0.5, 1.0),
+                    "barrel" => sound::play("block.barrel.close", 0.5, 1.0),
+                    _ => {}
+                }
+            }
+        }
         for s in back {
-            self.give(game, s.item_name(), s.count);
+            if let Some(left) = self.give_stack(game, s) {
+                let (x, y, z) = game.player.lock().map(|p| (p.x, p.y + 0.5, p.z)).unwrap_or_default();
+                self.drop_item(game, left, (x, y, z), None, 10);
+            }
         }
     }
 
-    /// Inventory clicks, worked out here, with crafting.
+    /// Inventory clicks, worked out here: crafting, armour, containers.
     fn click(&self, game: &Game, slot: i16, button: u8, mode: i32) {
-        let Ok(mut guard) = game.inventory.lock() else { return };
-        let inv = &mut *guard;
-        let table = inv.open.as_ref().map(|w| w.id == TABLE).unwrap_or(false);
-        if inv.open.is_some() && !table {
-            return;
-        }
-        if slot == -999 {
-            inv.carried = None;
-            return;
-        }
+        let mut dropped: Vec<ItemStack> = Vec::new();
         let creative = !self.survival;
-        let (grid, size, player_start): (Vec<usize>, usize, usize) = if table { ((1..10).collect(), 3, 10) } else { ((1..5).collect(), 2, 9) };
-        let mut carried = inv.carried.take();
+        let open_box = self.open_box.lock().ok().and_then(|o| *o);
         {
-            let slots: &mut Vec<Option<ItemStack>> = match inv.open.as_mut() {
-                Some(w) => &mut w.slots,
-                None => &mut inv.player,
+            let Ok(mut guard) = game.inventory.lock() else { return };
+            let inv = &mut *guard;
+            let (layout, own, menu) = match &inv.open {
+                None => (Layout::Player, 0, String::new()),
+                Some(w) if w.id == TABLE => (Layout::Table, 0, String::new()),
+                Some(w) => (if cook_kind(&w.menu).is_some() { Layout::Furnace } else { Layout::Box }, w.slots.len().saturating_sub(36), w.menu.clone()),
             };
-            let i = slot as usize;
-            if i >= slots.len() {
-                inv.carried = carried;
-                return;
-            }
-            let craft = |slots: &mut Vec<Option<ItemStack>>| {
-                let g: Vec<Option<u16>> = grid.iter().map(|&g| slots[g].as_ref().map(|s| s.item)).collect();
-                slots[0] = crate::crafting::craft(&g, size).map(|(item, count)| ItemStack { item, count, ..Default::default() });
-            };
-            let take_once = |slots: &mut Vec<Option<ItemStack>>| {
-                for &g in &grid {
-                    if let Some(s) = slots[g].as_mut() {
-                        s.count -= 1;
-                        if s.count <= 0 {
-                            slots[g] = None;
-                        }
-                    }
-                }
-            };
-            if i == 0 {
-                // Taking what the grid makes.
-                if mode == 1 {
-                    for _ in 0..64 {
-                        let Some(result) = slots[0].clone() else { break };
-                        let target = (player_start..slots.len())
-                            .find(|&j| slots[j].as_ref().map_or(false, |s| s.item == result.item && s.count + result.count <= 64))
-                            .or_else(|| (player_start..slots.len()).find(|&j| slots[j].is_none()));
-                        let Some(j) = target else { break };
-                        match slots[j].as_mut() {
-                            Some(s) => s.count += result.count,
-                            None => slots[j] = Some(result),
-                        }
-                        take_once(slots);
-                        craft(slots);
-                    }
-                } else if let Some(result) = slots[0].clone() {
-                    match carried.as_mut() {
-                        None => {
-                            carried = Some(result);
-                            take_once(slots);
-                        }
-                        Some(c) if c.item == result.item && c.count + result.count <= 64 => {
-                            c.count += result.count;
-                            take_once(slots);
-                        }
-                        _ => {}
-                    }
-                }
-            } else if mode == 1 {
-                // Shift-click: hotbar ↔ the rest (or out of the grid).
-                if let Some(stack) = slots[i].take() {
-                    let n = slots.len();
-                    let hotbar = n - 10..n - 1;
-                    let main = player_start..n - 10;
-                    let range: Vec<usize> = if hotbar.contains(&i) { main.collect() } else { hotbar.collect() };
-                    match range.into_iter().find(|&j| slots[j].is_none()) {
-                        Some(j) => slots[j] = Some(stack),
-                        None => slots[i] = Some(stack),
+            if slot == -999 {
+                if let Some(c) = inv.carried.take() {
+                    if button == 1 && c.count > 1 {
+                        dropped.push(ItemStack { count: 1, ..c.clone() });
+                        inv.carried = Some(ItemStack { count: c.count - 1, ..c });
+                    } else {
+                        dropped.push(c);
                     }
                 }
             } else {
-                let here = slots[i].take();
-                match (carried.take(), here) {
-                    (Some(c), Some(h)) if c.item == h.item => {
-                        let mut h = h;
-                        let add = if button == 1 { 1 } else { c.count }.min(64 - h.count);
-                        h.count += add;
-                        slots[i] = Some(h);
-                        if c.count - add > 0 {
-                            carried = Some(ItemStack { count: c.count - add, ..c });
+                let (grid, size, player_start): (Vec<usize>, usize, usize) = match layout {
+                    Layout::Player => ((1..5).collect(), 2, 9),
+                    Layout::Table => ((1..10).collect(), 3, 10),
+                    _ => (Vec::new(), 0, own),
+                };
+                let main: Vec<usize> = (player_start..player_start + 27).collect();
+                let hotbar: Vec<usize> = (player_start + 27..player_start + 36).collect();
+                let everyone: Vec<usize> = main.iter().chain(hotbar.iter()).copied().collect();
+                let back_to_player: Vec<usize> = everyone.iter().rev().copied().collect();
+                let crafts = matches!(layout, Layout::Player | Layout::Table);
+                let output = match layout {
+                    Layout::Player | Layout::Table => Some(0),
+                    Layout::Furnace => Some(2),
+                    Layout::Box => None,
+                };
+                let kind = cook_kind(&menu).unwrap_or(0);
+                let accepts = |i: usize, name: &str| -> bool {
+                    if Some(i) == output {
+                        return false;
+                    }
+                    match layout {
+                        Layout::Player if (5..9).contains(&i) => survival::armour_slot(name) == Some(i),
+                        Layout::Furnace if i == 1 => survival::fuel(name) > 0 || name == "bucket",
+                        _ => true,
+                    }
+                };
+                let mut carried = inv.carried.take();
+                let slots: &mut Vec<Option<ItemStack>> = match inv.open.as_mut() {
+                    Some(w) => &mut w.slots,
+                    None => &mut inv.player,
+                };
+                let i = slot as usize;
+                if i < slots.len() {
+                    let craft = |slots: &mut Vec<Option<ItemStack>>| {
+                        if crafts {
+                            let g: Vec<Option<u16>> = grid.iter().map(|&g| slots[g].as_ref().map(|s| s.item)).collect();
+                            slots[0] = crate::crafting::craft(&g, size).map(|(item, count)| survival::stack(item, count));
+                        }
+                    };
+                    let take_once = |slots: &mut Vec<Option<ItemStack>>| {
+                        for &g in &grid {
+                            if let Some(s) = slots[g].as_mut() {
+                                s.count -= 1;
+                                if s.count <= 0 {
+                                    slots[g] = None;
+                                }
+                            }
+                        }
+                    };
+                    if Some(i) == output && mode != 4 && mode != 2 {
+                        if crafts {
+                            // Taking what the grid makes.
+                            if mode == 1 {
+                                for _ in 0..64 {
+                                    let Some(result) = slots[0].clone() else { break };
+                                    let mut trial = slots.clone();
+                                    if move_into(&mut trial, result, &back_to_player).is_some() {
+                                        break;
+                                    }
+                                    *slots = trial;
+                                    take_once(slots);
+                                    craft(slots);
+                                }
+                            } else if let Some(result) = slots[0].clone() {
+                                let max = survival::max_stack(result.item_name());
+                                match carried.as_mut() {
+                                    None => {
+                                        carried = Some(result);
+                                        take_once(slots);
+                                    }
+                                    Some(c) if c.item == result.item && c.count + result.count <= max => {
+                                        c.count += result.count;
+                                        take_once(slots);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        } else if let Some(out) = slots[i].take() {
+                            // A furnace's output.
+                            if mode == 1 {
+                                slots[i] = move_into(slots, out, &back_to_player);
+                            } else {
+                                let max = survival::max_stack(out.item_name());
+                                match carried.as_mut() {
+                                    None => carried = Some(out),
+                                    Some(c) if c.item == out.item && c.damage == out.damage => {
+                                        let add = out.count.min(max - c.count);
+                                        c.count += add;
+                                        slots[i] = if out.count > add { Some(ItemStack { count: out.count - add, ..out }) } else { None };
+                                    }
+                                    _ => slots[i] = Some(out),
+                                }
+                            }
+                        }
+                    } else if mode == 1 {
+                        // Shift-click: to wherever it belongs.
+                        if let Some(stack) = slots[i].take() {
+                            let name = stack.item_name();
+                            let in_player = everyone.contains(&i);
+                            let range: Vec<usize> = match layout {
+                                Layout::Box if !in_player => back_to_player.clone(),
+                                Layout::Box => (0..own).collect(),
+                                Layout::Furnace if !in_player => back_to_player.clone(),
+                                Layout::Furnace if crate::crafting::cook(kind, stack.item).is_some() => vec![0],
+                                Layout::Furnace if survival::fuel(name) > 0 => vec![1],
+                                Layout::Player if in_player && survival::armour_slot(name).map_or(false, |a| slots[a].is_none()) => {
+                                    vec![survival::armour_slot(name).unwrap_or(5)]
+                                }
+                                _ if !in_player => everyone.clone(),
+                                _ if hotbar.contains(&i) => main.clone(),
+                                _ => hotbar.clone(),
+                            };
+                            slots[i] = move_into(slots, stack, &range);
+                        }
+                    } else if mode == 2 {
+                        // Swap with a hotbar slot.
+                        if let Some(&h) = hotbar.get(button as usize) {
+                            let a = slots[i].clone();
+                            let b = slots[h].clone();
+                            let ok_a = b.as_ref().map_or(true, |s| accepts(i, s.item_name()));
+                            if ok_a && Some(i) != output {
+                                slots[i] = b;
+                                slots[h] = a;
+                            }
+                        }
+                    } else if mode == 4 {
+                        // Throwing it out of the window.
+                        if let Some(s) = slots[i].take() {
+                            if button == 1 || s.count == 1 {
+                                dropped.push(s);
+                            } else {
+                                dropped.push(ItemStack { count: 1, ..s.clone() });
+                                slots[i] = Some(ItemStack { count: s.count - 1, ..s });
+                            }
+                            if Some(i) == output && crafts {
+                                take_once(slots);
+                            }
+                        }
+                    } else if mode == 0 {
+                        let here = slots[i].take();
+                        let fits = carried.as_ref().map_or(true, |c| accepts(i, c.item_name()));
+                        match (carried.take(), here) {
+                            (Some(c), here) if !fits => {
+                                slots[i] = here;
+                                carried = Some(c);
+                            }
+                            (Some(c), Some(h)) if c.item == h.item && c.damage == h.damage => {
+                                let max = survival::max_stack(h.item_name());
+                                let mut h = h;
+                                let add = if button == 1 { 1 } else { c.count }.min((max - h.count).max(0));
+                                h.count += add;
+                                slots[i] = Some(h);
+                                if c.count - add > 0 {
+                                    carried = Some(ItemStack { count: c.count - add, ..c });
+                                }
+                            }
+                            (Some(c), None) if button == 1 => {
+                                slots[i] = Some(ItemStack { count: 1, ..c.clone() });
+                                if c.count > 1 {
+                                    carried = Some(ItemStack { count: c.count - 1, ..c });
+                                }
+                            }
+                            (Some(c), here) => {
+                                slots[i] = Some(c);
+                                carried = here;
+                            }
+                            (None, Some(h)) if button == 1 && h.count > 1 => {
+                                let half = (h.count + 1) / 2;
+                                carried = Some(ItemStack { count: half, ..h.clone() });
+                                slots[i] = Some(ItemStack { count: h.count - half, ..h });
+                            }
+                            (None, here) => {
+                                // Creative: picking up from the inventory copies it.
+                                if creative && layout == Layout::Player && !grid.contains(&i) && !(5..9).contains(&i) {
+                                    slots[i] = here.clone();
+                                }
+                                carried = here;
+                            }
                         }
                     }
-                    (Some(c), None) if button == 1 => {
-                        slots[i] = Some(ItemStack { count: 1, ..c.clone() });
-                        if c.count > 1 {
-                            carried = Some(ItemStack { count: c.count - 1, ..c });
+                    craft(slots);
+                    // A container keeps what's in its slots.
+                    if matches!(layout, Layout::Box | Layout::Furnace) {
+                        if let (Some(key), Ok(mut boxes)) = (open_box, self.containers.lock()) {
+                            if let Some(c) = boxes.get_mut(&key) {
+                                for j in 0..own.min(c.slots.len()) {
+                                    c.slots[j] = slots[j].clone();
+                                }
+                            }
+                        }
+                        self.dirty.store(true, Ordering::SeqCst);
+                    }
+                }
+                inv.carried = carried;
+                if inv.open.is_some() {
+                    inv.mirror_from_open();
+                }
+            }
+        }
+        if !dropped.is_empty() {
+            let (px, py, pz, yaw, pitch) = game.player.lock().map(|p| (p.x, p.y + 1.3, p.z, p.yaw, p.pitch)).unwrap_or_default();
+            for s in dropped {
+                self.drop_item(game, s, (px, py, pz), Some((yaw, pitch)), 40);
+            }
+        }
+    }
+
+    /// Furnaces burn and cook, a tick at a time.
+    fn tick_furnaces(&self, game: &Game, tick: u64) {
+        let open = self.open_box.lock().ok().and_then(|o| *o);
+        let mut lit_changes = Vec::new();
+        let mut open_update: Option<(Container, bool)> = None;
+        {
+            let Ok(mut boxes) = self.containers.lock() else { return };
+            for (pos, c) in boxes.iter_mut() {
+                let Some(kind) = cook_kind(c.menu) else { continue };
+                if c.slots.len() < 3 {
+                    continue;
+                }
+                let was_lit = c.burn > 0;
+                let before = (c.slots[0].as_ref().map(|s| s.count), c.slots[1].as_ref().map(|s| s.count), c.slots[2].as_ref().map(|s| s.count));
+                let recipe = c.slots[0].as_ref().and_then(|s| crate::crafting::cook(kind, s.item));
+                let room = recipe.map_or(false, |((out, n), _)| match &c.slots[2] {
+                    None => true,
+                    Some(o) => o.item == out && o.count + n <= survival::max_stack(o.item_name()),
+                });
+                if c.burn > 0 {
+                    c.burn -= 1;
+                }
+                if c.burn == 0 && room {
+                    let fuel = c.slots[1].as_ref().map(|s| survival::fuel(s.item_name())).unwrap_or(0);
+                    if fuel > 0 {
+                        let t = if kind == 0 { fuel } else { fuel / 2 };
+                        c.burn = t;
+                        c.burn_total = t;
+                        let lava = c.slots[1].as_ref().map_or(false, |s| s.item_name() == "lava_bucket");
+                        if lava {
+                            c.slots[1] = item_id("bucket").map(|b| survival::stack(b, 1));
+                        } else if let Some(s) = c.slots[1].as_mut() {
+                            s.count -= 1;
+                            if s.count <= 0 {
+                                c.slots[1] = None;
+                            }
                         }
                     }
-                    (Some(c), here) => {
-                        slots[i] = Some(c);
-                        carried = here;
-                    }
-                    (None, Some(h)) if button == 1 && h.count > 1 => {
-                        let half = (h.count + 1) / 2;
-                        carried = Some(ItemStack { count: half, ..h.clone() });
-                        slots[i] = Some(ItemStack { count: h.count - half, ..h });
-                    }
-                    (None, here) => {
-                        // Creative: picking up from the inventory copies it.
-                        if creative && !grid.contains(&i) {
-                            slots[i] = here.clone();
+                }
+                if c.burn > 0 && room {
+                    let ((out, n), time) = recipe.unwrap_or(((0, 0), 200));
+                    c.cook_total = time;
+                    c.cook += 1;
+                    if c.cook >= time {
+                        c.cook = 0;
+                        if let Some(s) = c.slots[0].as_mut() {
+                            s.count -= 1;
+                            if s.count <= 0 {
+                                c.slots[0] = None;
+                            }
                         }
-                        carried = here;
+                        match c.slots[2].as_mut() {
+                            Some(o) => o.count += n,
+                            None => c.slots[2] = Some(survival::stack(out, n)),
+                        }
+                    }
+                } else if c.cook > 0 {
+                    c.cook = if c.burn > 0 { 0 } else { (c.cook - 2).max(0) };
+                }
+                let lit = c.burn > 0;
+                if lit != was_lit {
+                    lit_changes.push((*pos, lit));
+                }
+                let after = (c.slots[0].as_ref().map(|s| s.count), c.slots[1].as_ref().map(|s| s.count), c.slots[2].as_ref().map(|s| s.count));
+                if open == Some(*pos) && (before != after || lit || c.cook > 0 || lit != was_lit) {
+                    open_update = Some((c.clone(), before != after));
+                }
+            }
+        }
+        for ((x, y, z), lit) in lit_changes {
+            let Some(state) = game.world.lock().ok().and_then(|w| w.block(x, y, z)) else { continue };
+            if let Some(s) = with_prop(state, "lit", if lit { "true" } else { "false" }) {
+                if s != state {
+                    game.set_block(x, y, z, s);
+                    self.record(x, y, z, s);
+                }
+            }
+        }
+        if let Some((c, changed)) = open_update {
+            if changed || tick % 4 == 0 {
+                if let Ok(mut inv) = game.inventory.lock() {
+                    if let Some(w) = inv.open.as_mut().filter(|w| w.id == BOX) {
+                        for (i, s) in c.slots.iter().enumerate() {
+                            w.slots[i] = s.clone();
+                        }
+                        w.data = [c.burn, c.burn_total, c.cook, c.cook_total];
+                    }
+                }
+                game.emit_inventory();
+            }
+            if changed {
+                self.dirty.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Items on the ground fall, get picked up, and in time disappear.
+    fn tick_drops(&self, game: &Game, px: f64, py: f64, pz: f64) {
+        let dead = self.dead.load(Ordering::SeqCst);
+        let mut picked = Vec::new();
+        let mut gone = Vec::new();
+        {
+            let Ok(world) = game.world.lock() else { return };
+            let Ok(mut drops) = self.drops.lock() else { return };
+            if drops.is_empty() {
+                return;
+            }
+            for (id, d) in drops.iter_mut() {
+                d.age += 1;
+                d.delay = d.delay.saturating_sub(1);
+                if world.is_loaded(d.body.x.floor() as i32, d.body.z.floor() as i32) {
+                    // Slide to a stop on the ground.
+                    let before = (d.body.vx, d.body.vz);
+                    d.body.tick(&world, Input::default());
+                    if d.body.on_ground {
+                        d.body.vx = before.0 * 0.5;
+                        d.body.vz = before.1 * 0.5;
+                    }
+                }
+                let near = (d.body.x - px).abs() < 1.2 && (d.body.z - pz).abs() < 1.2 && (d.body.y - py) > -1.0 && (d.body.y - py) < 2.2;
+                if d.age > 6000 || d.body.y < (terrain::MIN_Y - 64) as f64 {
+                    gone.push(*id);
+                } else if d.delay == 0 && near && !dead {
+                    picked.push(*id);
+                }
+            }
+            if let Ok(mut es) = game.entities.lock() {
+                for (id, d) in drops.iter() {
+                    if let Some(e) = es.list.get_mut(id) {
+                        e.target = [d.body.x, d.body.y, d.body.z];
                     }
                 }
             }
-            craft(slots);
         }
-        inv.carried = carried;
-        if table {
-            inv.mirror_from_open();
+        for id in gone {
+            self.drops.lock().ok().and_then(|mut d| d.remove(&id));
+            if let Ok(mut es) = game.entities.lock() {
+                es.list.remove(&id);
+            }
         }
+        for id in picked {
+            let Some(mut d) = self.drops.lock().ok().and_then(|mut d| d.remove(&id)) else { continue };
+            match self.give_stack(game, d.stack.clone()) {
+                None => {
+                    if let Ok(mut es) = game.entities.lock() {
+                        es.list.remove(&id);
+                    }
+                    sound::play("entity.item.pickup", 0.2, 1.4 + self.roll() as f32 * 0.4);
+                }
+                Some(left) => {
+                    // Full: it stays where it is.
+                    d.stack = left;
+                    d.delay = 20;
+                    if let Ok(mut drops) = self.drops.lock() {
+                        drops.insert(id, d);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hunger, tiredness from moving, lava.
+    fn tick_body(&self, game: &Game, tick: u64) {
+        let (x, y, z, on_ground, sprinting, in_water, in_lava, vy) =
+            game.player.lock().map(|p| (p.x, p.y, p.z, p.on_ground, p.sprinting, p.in_water, p.in_lava, p.vy)).unwrap_or_default();
+        let last = self.moved.lock().ok().and_then(|mut m| m.replace((x, z, on_ground)));
+        if let (Some((lx, lz, was_ground)), Ok(mut h)) = (last, self.hunger.lock()) {
+            let d = ((x - lx).powi(2) + (z - lz).powi(2)).sqrt().min(2.0) as f32;
+            if in_water {
+                h.exhaust(0.01 * d);
+            } else if sprinting {
+                h.exhaust(0.1 * d);
+            }
+            if was_ground && !on_ground && vy > 0.0 && !in_water {
+                h.exhaust(if sprinting { 0.2 } else { 0.05 });
+            }
+        }
+        let health = self.health.lock().map(|h| *h).unwrap_or(20.0);
+        let (before, result, food) = {
+            let Ok(mut h) = self.hunger.lock() else { return };
+            let before = h.food;
+            let r = h.tick(health);
+            (before, r, h.food)
+        };
+        if let Ok(mut p) = game.player.lock() {
+            p.tired = food <= 6;
+        }
+        match result {
+            survival::HungerTick::Heal(n) => self.set_health(game, health + n),
+            survival::HungerTick::Starve => self.hurt_player(game, 1.0, survival::Cause::Starve),
+            survival::HungerTick::Nothing => {}
+        }
+        if before != food {
+            self.emit_health();
+        }
+        if in_lava && tick % 10 == 0 {
+            self.hurt_player(game, 4.0, survival::Cause::Lava);
+        }
+        // Breath: runs out with the head underwater.
+        let eye = game.world.lock().ok().and_then(|w| w.block(x.floor() as i32, (y + 1.62).floor() as i32, z.floor() as i32)).unwrap_or(0);
+        if eye != 0 && shape(eye) == Shape::Water {
+            let air = self.air.fetch_sub(1, Ordering::SeqCst) - 1;
+            if air <= -20 {
+                self.air.store(0, Ordering::SeqCst);
+                self.hurt_player(game, 2.0, survival::Cause::Drown);
+            }
+        } else {
+            let air = self.air.load(Ordering::SeqCst);
+            self.air.store((air.max(0) + 4).min(300), Ordering::SeqCst);
+        }
+        self.tick_eating(game, tick);
     }
 
     // ------------------------------------------------------------ mobs
 
     fn attack(&self, game: &Game, id: i32) {
         let (px, py, pz) = game.player.lock().map(|p| (p.x, p.y, p.z)).unwrap_or_default();
-        let damage = weapon_damage(&game.held_item().unwrap_or_default());
+        let weapon = game.held_item().unwrap_or_default();
+        let damage = weapon_damage(&weapon);
         let mut killed = None;
+        let mut hit = false;
         if let Ok(mut mobs) = self.mobs.lock() {
             let Some(m) = mobs.get_mut(&id) else { return };
             if m.hurt > 0 {
@@ -570,6 +1535,7 @@ impl LocalWorld {
             }
             m.health -= damage;
             m.hurt = 10;
+            hit = true;
             let (dx, dz) = (m.body.x - px, m.body.z - pz);
             let len = (dx * dx + dz * dz).sqrt().max(0.01);
             m.body.vx += dx / len * 0.45;
@@ -585,6 +1551,14 @@ impl LocalWorld {
                 killed = mobs.remove(&id);
             }
         }
+        if hit && self.survival {
+            if survival::max_damage(&weapon) > 0 {
+                self.wear_held(game, if weapon.ends_with("_sword") { 1 } else { 2 });
+            }
+            if let Ok(mut h) = self.hunger.lock() {
+                h.exhaust(0.1);
+            }
+        }
         if let Some(m) = killed {
             if let Ok(mut es) = game.entities.lock() {
                 es.list.remove(&id);
@@ -596,8 +1570,8 @@ impl LocalWorld {
                     mob_drops(m.kind, &mut dice)
                 };
                 for (item, n) in drops {
-                    if n > 0 {
-                        self.give(game, item, n);
+                    if let (true, Some(it)) = (n > 0, item_id(item)) {
+                        self.drop_item(game, survival::stack(it, n), (m.body.x, m.body.y + 0.5, m.body.z), None, 10);
                     }
                 }
             }
@@ -672,7 +1646,8 @@ impl LocalWorld {
         let (px, py, pz, on_ground, flying, in_fluid) =
             game.player.lock().map(|p| (p.x, p.y, p.z, p.on_ground, p.flying, p.in_water || p.in_lava)).unwrap_or_default();
         let survival = self.survival;
-        if survival {
+        let dead = self.dead.load(Ordering::SeqCst);
+        if survival && !dead {
             // Falling.
             let landed = {
                 let Ok(mut f) = self.fall_start.lock() else { return };
@@ -689,19 +1664,16 @@ impl LocalWorld {
             if let Some(start) = landed {
                 let fall = start - py - 3.0;
                 if fall > 0.0 {
-                    self.hurt_player(game, fall.ceil() as f32);
+                    self.hurt_player(game, fall.ceil() as f32, survival::Cause::Fall);
                 }
             }
             if py < (terrain::MIN_Y - 64) as f64 && tick % 10 == 0 {
-                self.hurt_player(game, 4.0);
+                self.hurt_player(game, 4.0, survival::Cause::Void);
             }
-            if tick % 80 == 0 {
-                let h = self.health.lock().map(|h| *h).unwrap_or(20.0);
-                if h < 20.0 {
-                    self.set_health(game, h + 1.0);
-                }
-            }
+            self.tick_body(game, tick);
         }
+        self.tick_furnaces(game, tick);
+        self.tick_drops(game, px, py, pz);
         let daylight = game.daylight();
         let night = daylight < 0.45;
         if tick % 20 == 0 {
@@ -711,6 +1683,7 @@ impl LocalWorld {
         // Mobs think and move.
         let mut explode = Vec::new();
         let mut hits = 0.0f32;
+        let mut hitter = "zombie";
         let mut gone = Vec::new();
         {
             let Ok(world) = game.world.lock() else { return };
@@ -726,7 +1699,7 @@ impl LocalWorld {
                 m.cooldown = m.cooldown.saturating_sub(1);
                 m.hurt = m.hurt.saturating_sub(1);
                 let mut input = Input::default();
-                let chasing = m.hostile && survival && dist < 16.0 && dy.abs() < 6.0;
+                let chasing = m.hostile && survival && !dead && dist < 16.0 && dy.abs() < 6.0;
                 if chasing {
                     m.body.yaw = (-dx).atan2(dz).to_degrees() as f32;
                     if m.kind == "creeper" && dist < 3.0 {
@@ -747,6 +1720,7 @@ impl LocalWorld {
                     if m.kind != "creeper" && dist < reach && dy.abs() < 1.6 && m.cooldown == 0 {
                         m.cooldown = 20;
                         hits += if m.kind == "zombie" { 3.0 } else { 2.0 };
+                        hitter = m.kind;
                     }
                 } else {
                     if m.wander == 0 {
@@ -807,7 +1781,7 @@ impl LocalWorld {
             }
         }
         if hits > 0.0 {
-            self.hurt_player(game, hits);
+            self.hurt_player(game, hits, survival::Cause::Mob(hitter));
         }
         for id in explode {
             self.explode(game, id, px, py, pz);
@@ -823,7 +1797,7 @@ impl LocalWorld {
         sound::play_at("entity.generic.explode", 4.0, 1.0, [cx, cy, cz], [px, py, pz]);
         let d = ((px - cx).powi(2) + (py - cy).powi(2) + (pz - cz).powi(2)).sqrt();
         if d < 7.0 {
-            self.hurt_player(game, ((1.0 - d / 7.0) * 22.0) as f32);
+            self.hurt_player(game, ((1.0 - d / 7.0) * 22.0) as f32, survival::Cause::Explosion);
         }
         // A crater.
         let r = 2.6f64;
@@ -849,6 +1823,7 @@ impl LocalWorld {
         for (x, y, z) in broken {
             game.set_block(x, y, z, 0);
             self.record(x, y, z, 0);
+            self.spill(game, x, y, z);
         }
     }
 }
@@ -1040,7 +2015,11 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
     let mut saved_gen: Option<String> = None;
     let mut player: Option<Vec<f64>> = None;
     let mut health = 20.0f32;
-    let mut items: Vec<(usize, String, i32)> = Vec::new();
+    let mut hunger = survival::Hunger::default();
+    let mut time = 1000i64;
+    let mut bed = None;
+    let mut items: Vec<(usize, String, i32, i32)> = Vec::new();
+    let mut boxes: HashMap<(i32, i32, i32), Container> = HashMap::new();
     let mut edits = HashMap::new();
     for l in saved.lines() {
         if let Some(v) = l.strip_prefix("seed ") {
@@ -1053,11 +2032,46 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
             player = Some(v.split_whitespace().filter_map(|x| x.parse().ok()).collect());
         } else if let Some(v) = l.strip_prefix("health ") {
             health = v.trim().parse().unwrap_or(20.0);
+        } else if let Some(v) = l.strip_prefix("food ") {
+            let p: Vec<&str> = v.split_whitespace().collect();
+            hunger.food = p.first().and_then(|x| x.parse().ok()).unwrap_or(20);
+            hunger.saturation = p.get(1).and_then(|x| x.parse().ok()).unwrap_or(5.0);
+        } else if let Some(v) = l.strip_prefix("time ") {
+            time = v.trim().parse().unwrap_or(1000);
+        } else if let Some(v) = l.strip_prefix("bed ") {
+            let p: Vec<i32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            if p.len() == 3 {
+                bed = Some((p[0], p[1], p[2]));
+            }
         } else if let Some(v) = l.strip_prefix("item ") {
             let p: Vec<&str> = v.split_whitespace().collect();
-            if p.len() == 3 {
+            if p.len() >= 3 {
                 if let (Ok(i), Ok(n)) = (p[0].parse(), p[2].parse()) {
-                    items.push((i, p[1].to_string(), n));
+                    let damage = p.get(3).and_then(|d| d.parse().ok()).unwrap_or(0);
+                    items.push((i, p[1].to_string(), n, damage));
+                }
+            }
+        } else if let Some(v) = l.strip_prefix("box ") {
+            let p: Vec<&str> = v.split_whitespace().collect();
+            if p.len() >= 8 {
+                let pos: Vec<i32> = p[0..3].iter().filter_map(|x| x.parse().ok()).collect();
+                let menu = ["generic_9x3", "furnace", "blast_furnace", "smoker", "generic_3x3", "hopper"].into_iter().find(|m| *m == p[3]);
+                if let (3, Some(menu)) = (pos.len(), menu) {
+                    let mut c = Container::new(menu);
+                    let n: Vec<i32> = p[4..8].iter().map(|x| x.parse().unwrap_or(0)).collect();
+                    (c.burn, c.burn_total, c.cook, c.cook_total) = (n[0], n[1], n[2], n[3]);
+                    boxes.insert((pos[0], pos[1], pos[2]), c);
+                }
+            }
+        } else if let Some(v) = l.strip_prefix("slot ") {
+            let p: Vec<&str> = v.split_whitespace().collect();
+            if p.len() >= 6 {
+                let n: Vec<i32> = [0, 1, 2, 3, 5].iter().map(|&k| p[k].parse().unwrap_or(-1)).collect();
+                let damage = p.get(6).and_then(|d| d.parse().ok()).unwrap_or(0);
+                if let (Some(c), Some(item)) = (boxes.get_mut(&(n[0], n[1], n[2])), item_id(p[4])) {
+                    if let Some(slot) = c.slots.get_mut(n[3].max(0) as usize) {
+                        *slot = Some(ItemStack { damage, ..survival::stack(item, n[4].max(1)) });
+                    }
                 }
             }
         } else {
@@ -1105,14 +2119,25 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
         survival,
         dir,
         spawn,
+        bed: Mutex::new(bed),
         edits: Mutex::new(edits),
         loaded: Mutex::new(HashSet::new()),
         running: AtomicBool::new(true),
         dirty: AtomicBool::new(is_new),
         relight: Mutex::new(HashSet::new()),
         health: Mutex::new(health.max(1.0)),
+        hunger: Mutex::new(hunger),
+        cause: Mutex::new(survival::Cause::Generic),
+        dead: AtomicBool::new(false),
+        eating: Mutex::new(None),
+        moved: Mutex::new(None),
+        air: AtomicI32::new(300),
+        used_block: AtomicBool::new(false),
         fall_start: Mutex::new(None),
         mobs: Mutex::new(HashMap::new()),
+        drops: Mutex::new(HashMap::new()),
+        containers: Mutex::new(boxes),
+        open_box: Mutex::new(None),
         next_id: AtomicI32::new(1_000_000),
         dice: Mutex::new(Dice(seed | 1)),
         gen,
@@ -1127,7 +2152,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
         game.set_mode(1);
         game.set_abilities(0x04 | 0x08 | 0x01, 0.05);
     }
-    game.set_day_time(1000, 1.0);
+    game.set_day_time(time, 1.0);
     if let Ok(mut p) = game.player.lock() {
         match player.as_deref() {
             Some([px, py, pz, yaw, pitch]) => {
@@ -1151,13 +2176,13 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
             for (i, name) in START_ITEMS.iter().enumerate() {
                 let slot = if i < 9 { 36 + i } else { i };
                 if let (true, Some(item)) = (slot < 45, item_id(name)) {
-                    inv.player[slot] = Some(ItemStack { item, count: 64, ..Default::default() });
+                    inv.player[slot] = Some(survival::stack(item, survival::max_stack(name)));
                 }
             }
         }
-        for (i, name, n) in &items {
+        for (i, name, n, damage) in &items {
             if let (true, Some(item)) = (*i < inv.player.len(), item_id(name)) {
-                inv.player[*i] = Some(ItemStack { item, count: *n, ..Default::default() });
+                inv.player[*i] = Some(ItemStack { damage: *damage, ..survival::stack(item, *n) });
             }
         }
     }
@@ -1169,7 +2194,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
     let mode = if survival { "survival" } else { "creative" };
     emit(Event::Joined { server: format!("{safe} ({mode})"), version: crate::proto::ids::GAME_VERSION.into() });
     game.emit_inventory();
-    emit(Event::Health { health: health.max(1.0), food: 20 });
+    emit(Event::Health { health: health.max(1.0), food: hunger.food });
 
     // The world's own tick: mobs, falls, healing.
     {

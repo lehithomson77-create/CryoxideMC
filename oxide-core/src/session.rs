@@ -500,6 +500,9 @@ impl Session {
                 play_cb::SET_HEALTH => {
                     let (health, food) = p::read_health(&mut r)?;
                     emit(Event::Health { health, food });
+                    if health <= 0.0 {
+                        emit(Event::Died { message: "You died!".into() });
+                    }
                 }
                 play_cb::GAME_EVENT => {
                     let event = r.u8()?;
@@ -597,6 +600,7 @@ impl Session {
                     }
                 }
                 play_cb::CONTAINER_SET_CONTENT
+                | play_cb::CONTAINER_SET_DATA
                 | play_cb::CONTAINER_SET_SLOT
                 | play_cb::SET_CURSOR_ITEM
                 | play_cb::SET_PLAYER_INVENTORY
@@ -610,6 +614,7 @@ impl Session {
                             let _ = match id {
                                 play_cb::CONTAINER_SET_CONTENT => inv.read_content(&mut r),
                                 play_cb::CONTAINER_SET_SLOT => inv.read_slot_update(&mut r),
+                                play_cb::CONTAINER_SET_DATA => inv.read_data(&mut r),
                                 play_cb::SET_CURSOR_ITEM => inv.read_cursor(&mut r),
                                 play_cb::SET_PLAYER_INVENTORY => inv.read_player_slot(&mut r),
                                 play_cb::OPEN_SCREEN => inv.read_open(&mut r),

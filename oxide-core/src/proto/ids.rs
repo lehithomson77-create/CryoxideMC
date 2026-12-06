@@ -65,6 +65,8 @@ pub mod play_sb {
     pub const SET_CARRIED_ITEM: i32 = 0x36;
     pub const PLAYER_ACTION: i32 = 0x29;
     pub const USE_ITEM_ON: i32 = 0x42;
+    pub const USE_ITEM: i32 = 0x43;
+    pub const CLIENT_COMMAND: i32 = 0x0c;
     pub const PUNCH: i32 = 0x2e;
     pub const CONTAINER_CLICK: i32 = 0x12;
     pub const CONTAINER_CLOSE: i32 = 0x13;
@@ -96,6 +98,7 @@ pub mod play_cb {
     pub const GAME_EVENT: i32 = 0x27;
     pub const CONTAINER_SET_CONTENT: i32 = 0x12;
     pub const CONTAINER_SET_SLOT: i32 = 0x14;
+    pub const CONTAINER_SET_DATA: i32 = 0x13;
     pub const SET_CURSOR_ITEM: i32 = 0x62;
     pub const SET_PLAYER_INVENTORY: i32 = 0x6e;
     pub const OPEN_SCREEN: i32 = 0x3c;

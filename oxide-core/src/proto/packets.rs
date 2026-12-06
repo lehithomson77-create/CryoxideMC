@@ -224,6 +224,23 @@ pub fn use_item_on(x: i32, y: i32, z: i32, face: u8, cursor: [f32; 3], sequence:
 }
 
 /// `punch`: swings the arm (no body).
+/// `use_item`: using what's in the main hand on nothing (eating, armour).
+pub fn use_item(sequence: i32, yaw: f32, pitch: f32) -> Vec<u8> {
+    let mut b = packet(play_sb::USE_ITEM);
+    write_varint(&mut b, 0);
+    write_varint(&mut b, sequence);
+    b.extend(yaw.to_bits().to_be_bytes());
+    b.extend(pitch.to_bits().to_be_bytes());
+    b
+}
+
+/// `client_command`: 0 respawn after dying.
+pub fn client_command(action: i32) -> Vec<u8> {
+    let mut b = packet(play_sb::CLIENT_COMMAND);
+    write_varint(&mut b, action);
+    b
+}
+
 pub fn punch() -> Vec<u8> {
     packet(play_sb::PUNCH)
 }

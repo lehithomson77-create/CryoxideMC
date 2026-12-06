@@ -79,6 +79,9 @@ final class Engine: ObservableObject {
     /// True once the world has loaded around the player.
     @Published var worldReady = false
     @Published var health: Float = 20
+    /// Set while the death screen shows.
+    @Published var deathMessage: String?
+    @Published var armor = 0
     @Published var food = 20
     @Published var heldSlot = 0
     @Published var inventory = InventoryState()
@@ -196,6 +199,8 @@ final class Engine: ObservableObject {
         worldReady = false
         health = 20
         food = 20
+        armor = 0
+        deathMessage = nil
         heldSlot = 0
         hotbar = Array(repeating: nil, count: 9)
         inventory = InventoryState()
@@ -244,6 +249,8 @@ final class Engine: ObservableObject {
         worldReady = false
         health = 20
         food = 20
+        armor = 0
+        deathMessage = nil
         heldSlot = 0
         hotbar = Array(repeating: nil, count: 9)
         inventory = InventoryState()
@@ -279,6 +286,11 @@ final class Engine: ObservableObject {
         let fov = d.double(forKey: "fov")
         let dist = d.integer(forKey: "renderDistance")
         send(["cmd": "settings", "fov": fov == 0 ? 70 : fov, "view_distance": dist == 0 ? 8 : dist])
+    }
+
+    func respawn() {
+        deathMessage = nil
+        send(["cmd": "respawn"])
     }
 
     func openInventory() {
@@ -358,6 +370,9 @@ final class Engine: ObservableObject {
         case "health":
             health = (event["health"] as? NSNumber)?.floatValue ?? health
             food = (event["food"] as? NSNumber)?.intValue ?? food
+        case "died":
+            inventoryOpen = false
+            deathMessage = text("message")
         case "held_slot":
             heldSlot = (event["slot"] as? NSNumber)?.intValue ?? heldSlot
         case "inventory":
@@ -367,6 +382,9 @@ final class Engine: ObservableObject {
             state.title = text("title")
             state.slots = (event["slots"] as? [Any] ?? []).map { SlotItem($0) }
             state.carried = SlotItem(event["carried"])
+            state.progress = (event["progress"] as? NSNumber)?.doubleValue ?? -1
+            state.fuel = (event["fuel"] as? NSNumber)?.doubleValue ?? -1
+            armor = (event["armor"] as? NSNumber)?.intValue ?? armor
             inventory = state
             let bar = (event["hotbar"] as? [Any] ?? []).map { SlotItem($0) }
             if bar.count == 9 { hotbar = bar }

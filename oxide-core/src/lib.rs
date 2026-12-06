@@ -29,6 +29,7 @@ pub mod proto;
 mod session;
 mod social;
 mod structures;
+mod survival;
 mod worldgen;
 mod sound;
 pub mod world;
@@ -46,6 +47,8 @@ pub enum Event {
     CodeOfConduct { text: String },
     Disconnected { reason: String },
     Health { health: f32, food: i32 },
+    /// The player died: show the death screen.
+    Died { message: String },
     HeldSlot { slot: i32 },
     /// What's in the inventory and any open container.
     Inventory {
@@ -121,6 +124,8 @@ enum Command {
         mode: i32,
     },
     CloseWindow,
+    /// Come back after dying.
+    Respawn,
     /// Open (or create) a singleplayer world.
     Singleplayer {
         name: String,
@@ -385,6 +390,11 @@ fn handle(command: Command) {
         Command::CloseWindow => {
             if let Some(g) = current_game() {
                 g.close_window();
+            }
+        }
+        Command::Respawn => {
+            if let Some(g) = current_game() {
+                g.send(&proto::packets::client_command(0));
             }
         }
         Command::OpenInventory => {
