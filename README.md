@@ -1,3 +1,5 @@
+<img src="branding/icon-1024.png" width="128" alt="OxideMC icon">
+
 # OxideMC
 
 A Minecraft: Java Edition client for iPhone and iPad, written from scratch in
