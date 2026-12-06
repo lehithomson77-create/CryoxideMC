@@ -40,6 +40,7 @@ const START_ITEMS: &[&str] = &[
 /// The crafting table's window id, and any other container's.
 const TABLE: i32 = 1;
 const BOX: i32 = 2;
+const LOOM: i32 = 3;
 
 fn item_id(name: &str) -> Option<u16> {
     ITEMS.iter().position(|n| *n == name).map(|i| i as u16)
@@ -190,6 +191,30 @@ fn facing_offset(f: &str) -> (i32, i32) {
     }
 }
 
+/// A loom: what patterns it offers now, and the banner it would make.
+fn loom_update(w: &mut Window) {
+    let pattern_item = w.slots.get(2).and_then(|s| s.as_ref()).map(|s| s.item_name());
+    let ready = w.slots.first().and_then(|s| s.as_ref()).is_some() && w.slots.get(1).and_then(|s| s.as_ref()).is_some();
+    w.options = if ready { crate::world::banner::choices(pattern_item) } else { Vec::new() };
+    if w.chosen.as_ref().map_or(false, |c| !w.options.contains(c)) {
+        w.chosen = None;
+    }
+    let result = (|| {
+        let banner = w.slots.first()?.as_ref()?;
+        let colour = crate::world::banner::dye_of(w.slots.get(1)?.as_ref()?.item_name())?.to_string();
+        let pattern = w.chosen.clone()?;
+        if banner.patterns.len() >= crate::world::banner::MAX_LAYERS {
+            return None;
+        }
+        let mut out = ItemStack { count: 1, ..banner.clone() };
+        out.patterns.push((pattern, colour));
+        Some(out)
+    })();
+    if w.slots.len() > 3 {
+        w.slots[3] = result;
+    }
+}
+
 /// The other half of a double chest.
 fn chest_partner(state: u16, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
     let (dx, dz) = facing_offset(prop(state, "facing")?);
@@ -236,6 +261,7 @@ enum Layout {
     Table,
     Box,
     Furnace,
+    Loom,
 }
 
 /// Puts a stack into the first slots in `range` that take it (filling
@@ -244,7 +270,7 @@ fn move_into(slots: &mut [Option<ItemStack>], mut stack: ItemStack, range: &[usi
     let max = survival::max_stack(stack.item_name());
     for &j in range {
         if let Some(s) = slots[j].as_mut() {
-            if s.item == stack.item && s.damage == stack.damage && s.count < max {
+            if s.item == stack.item && s.damage == stack.damage && s.patterns == stack.patterns && s.count < max {
                 let add = stack.count.min(max - s.count);
                 s.count += add;
                 stack.count -= add;
@@ -297,6 +323,8 @@ pub struct LocalWorld {
     containers: Mutex<HashMap<(i32, i32, i32), Container>>,
     /// What's written on signs.
     signs: Mutex<HashMap<(i32, i32, i32), [String; 4]>>,
+    /// Banner patterns by position (pattern, dye colour).
+    banners: Mutex<HashMap<(i32, i32, i32), Vec<(String, String)>>>,
     /// Structure chests not opened yet: their loot table.
     loot: Mutex<HashMap<(i32, i32, i32), String>>,
     /// The container whose window is open.
@@ -333,7 +361,7 @@ impl LocalWorld {
         if let Ok(inv) = game.inventory.lock() {
             for (i, s) in inv.player.iter().enumerate() {
                 if let Some(s) = s {
-                    out.push_str(&format!("item {i} {} {} {}\n", s.item_name(), s.count, s.damage));
+                    out.push_str(&format!("item {i} {} {} {} {}\n", s.item_name(), s.count, s.damage, patterns_text(&s.patterns)));
                 }
             }
         }
@@ -342,9 +370,14 @@ impl LocalWorld {
                 out.push_str(&format!("box {bx} {by} {bz} {} {} {} {} {}\n", c.menu, c.burn, c.burn_total, c.cook, c.cook_total));
                 for (i, s) in c.slots.iter().enumerate() {
                     if let Some(s) = s {
-                        out.push_str(&format!("slot {bx} {by} {bz} {i} {} {} {}\n", s.item_name(), s.count, s.damage));
+                        out.push_str(&format!("slot {bx} {by} {bz} {i} {} {} {} {}\n", s.item_name(), s.count, s.damage, patterns_text(&s.patterns)));
                     }
                 }
+            }
+        }
+        if let Ok(b) = self.banners.lock() {
+            for ((bx, by, bz), layers) in b.iter() {
+                out.push_str(&format!("banner {bx} {by} {bz} {}\n", patterns_text(layers)));
             }
         }
         if let Ok(loot) = self.loot.lock() {
@@ -723,13 +756,17 @@ impl LocalWorld {
             let tool = game.held_item().unwrap_or_default();
             if let Some((item, n)) = drop_of(drop_state, &tool, self.roll()) {
                 // It pops out where the block was.
+                let patterns = self.banners.lock().ok().and_then(|mut b| b.remove(&(x, y, z))).unwrap_or_default();
+                if !patterns.is_empty() {
+                    game.set_banner(x, y, z, None);
+                }
                 if let Some(id) = item_id(&item) {
                     let max = survival::max_stack(&item);
                     let mut left = n;
                     while left > 0 {
                         let k = left.min(max);
                         left -= k;
-                        self.drop_item(game, survival::stack(id, k), (x as f64 + 0.5, y as f64 + 0.25, z as f64 + 0.5), None, 10);
+                        self.drop_item(game, ItemStack { patterns: patterns.clone(), ..survival::stack(id, k) }, (x as f64 + 0.5, y as f64 + 0.25, z as f64 + 0.5), None, 10);
                     }
                 }
             }
@@ -872,6 +909,16 @@ impl LocalWorld {
                 }
                 game.server_block(x, y, z, state);
                 self.record(x, y, z, state);
+                if name_of(state).ends_with("_banner") {
+                    let slot = 36 + game.held_slot();
+                    let patterns = game.inventory.lock().ok().and_then(|inv| inv.player[slot].as_ref().map(|s| s.patterns.clone())).unwrap_or_default();
+                    if !patterns.is_empty() {
+                        game.set_banner(x, y, z, Some(layers_for_world(&patterns)));
+                        if let Ok(mut b) = self.banners.lock() {
+                            b.insert((x, y, z), patterns);
+                        }
+                    }
+                }
                 if name_of(state).ends_with("_sign") {
                     emit(Event::EditSign { x, y, z, lines: vec![String::new(); 4] });
                 }
@@ -905,6 +952,17 @@ impl LocalWorld {
         let name = name_of(state);
         if name == "crafting_table" {
             self.open_table(game);
+            return true;
+        }
+        if name == "loom" {
+            if let Ok(mut inv) = game.inventory.lock() {
+                let mut w = Window::new(LOOM, "loom", "Loom", 4);
+                loom_update(&mut w);
+                inv.open = Some(w);
+                inv.mirror_to_open();
+            }
+            game.emit_inventory();
+            emit(Event::OpenScreen {});
             return true;
         }
         if let Some((menu, title)) = container_of(name) {
@@ -1158,6 +1216,14 @@ impl LocalWorld {
         let open_box = self.open_box.lock().ok().and_then(|mut o| o.take());
         if let Ok(mut inv) = game.inventory.lock() {
             match inv.open.as_mut() {
+                Some(w) if w.id == LOOM => {
+                    for i in 0..3.min(w.slots.len()) {
+                        if let Some(s) = w.slots[i].take() {
+                            back.push(s);
+                        }
+                    }
+                    w.slots[3] = None;
+                }
                 Some(w) if w.id == TABLE => {
                     for i in 1..10.min(w.slots.len()) {
                         if let Some(s) = w.slots[i].take() {
@@ -1211,6 +1277,7 @@ impl LocalWorld {
             let (layout, own, menu) = match &inv.open {
                 None => (Layout::Player, 0, String::new()),
                 Some(w) if w.id == TABLE => (Layout::Table, 0, String::new()),
+                Some(w) if w.id == LOOM => (Layout::Loom, 4, w.menu.clone()),
                 Some(w) => (if cook_kind(&w.menu).is_some() { Layout::Furnace } else { Layout::Box }, w.slots.len().saturating_sub(36), w.menu.clone()),
             };
             if slot == -999 {
@@ -1236,6 +1303,7 @@ impl LocalWorld {
                 let output = match layout {
                     Layout::Player | Layout::Table => Some(0),
                     Layout::Furnace => Some(2),
+                    Layout::Loom => Some(3),
                     Layout::Box => None,
                 };
                 let kind = cook_kind(&menu).unwrap_or(0);
@@ -1246,6 +1314,9 @@ impl LocalWorld {
                     match layout {
                         Layout::Player if (5..9).contains(&i) => survival::armour_slot(name) == Some(i),
                         Layout::Furnace if i == 1 => survival::fuel(name) > 0 || name == "bucket",
+                        Layout::Loom if i == 0 => name.ends_with("_banner"),
+                        Layout::Loom if i == 1 => name.ends_with("_dye"),
+                        Layout::Loom if i == 2 => name.ends_with("_banner_pattern"),
                         _ => true,
                     }
                 };
@@ -1300,6 +1371,36 @@ impl LocalWorld {
                                     _ => {}
                                 }
                             }
+                        } else if layout == Layout::Loom {
+                            // The loom's banner: it uses up a banner and a dye.
+                            if let Some(out) = slots[i].take() {
+                                let taken = if mode == 1 {
+                                    match move_into(slots, out.clone(), &back_to_player) {
+                                        None => true,
+                                        Some(_) => {
+                                            slots[i] = Some(out);
+                                            false
+                                        }
+                                    }
+                                } else if carried.is_none() {
+                                    carried = Some(out);
+                                    true
+                                } else {
+                                    slots[i] = Some(out);
+                                    false
+                                };
+                                if taken {
+                                    for j in [0, 1] {
+                                        if let Some(s) = slots[j].as_mut() {
+                                            s.count -= 1;
+                                            if s.count <= 0 {
+                                                slots[j] = None;
+                                            }
+                                        }
+                                    }
+                                    sound::play("ui.loom.take_result", 1.0, 1.0);
+                                }
+                            }
                         } else if let Some(out) = slots[i].take() {
                             // A furnace's output.
                             if mode == 1 {
@@ -1326,6 +1427,10 @@ impl LocalWorld {
                                 Layout::Box if !in_player => back_to_player.clone(),
                                 Layout::Box => (0..own).collect(),
                                 Layout::Furnace if !in_player => back_to_player.clone(),
+                                Layout::Loom if !in_player => back_to_player.clone(),
+                                Layout::Loom if name.ends_with("_banner") => vec![0],
+                                Layout::Loom if name.ends_with("_dye") => vec![1],
+                                Layout::Loom if name.ends_with("_banner_pattern") => vec![2],
                                 Layout::Furnace if crate::crafting::cook(kind, stack.item).is_some() => vec![0],
                                 Layout::Furnace if survival::fuel(name) > 0 => vec![1],
                                 Layout::Player if in_player && survival::armour_slot(name).map_or(false, |a| slots[a].is_none()) => {
@@ -1369,7 +1474,7 @@ impl LocalWorld {
                                 slots[i] = here;
                                 carried = Some(c);
                             }
-                            (Some(c), Some(h)) if c.item == h.item && c.damage == h.damage => {
+                            (Some(c), Some(h)) if c.item == h.item && c.damage == h.damage && c.patterns == h.patterns => {
                                 let max = survival::max_stack(h.item_name());
                                 let mut h = h;
                                 let add = if button == 1 { 1 } else { c.count }.min((max - h.count).max(0));
@@ -1423,6 +1528,11 @@ impl LocalWorld {
                     }
                 }
                 inv.carried = carried;
+                if layout == Layout::Loom {
+                    if let Some(w) = inv.open.as_mut() {
+                        loom_update(w);
+                    }
+                }
                 if inv.open.is_some() {
                     inv.mirror_from_open();
                 }
@@ -2228,10 +2338,11 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
     let mut hunger = survival::Hunger::default();
     let mut time = 1000i64;
     let mut bed = None;
-    let mut items: Vec<(usize, String, i32, i32)> = Vec::new();
+    let mut items: Vec<(usize, String, i32, i32, Vec<(String, String)>)> = Vec::new();
     let mut boxes: HashMap<(i32, i32, i32), Container> = HashMap::new();
     let mut signs: HashMap<(i32, i32, i32), [String; 4]> = HashMap::new();
     let mut loot: HashMap<(i32, i32, i32), String> = HashMap::new();
+    let mut banners: HashMap<(i32, i32, i32), Vec<(String, String)>> = HashMap::new();
     let mut edits = HashMap::new();
     for l in saved.lines() {
         if let Some(v) = l.strip_prefix("seed ") {
@@ -2260,7 +2371,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
             if p.len() >= 3 {
                 if let (Ok(i), Ok(n)) = (p[0].parse(), p[2].parse()) {
                     let damage = p.get(3).and_then(|d| d.parse().ok()).unwrap_or(0);
-                    items.push((i, p[1].to_string(), n, damage));
+                    items.push((i, p[1].to_string(), n, damage, p.get(4).map(|t| parse_patterns(t)).unwrap_or_default()));
                 }
             }
         } else if let Some(v) = l.strip_prefix("box ") {
@@ -2273,6 +2384,13 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                     let n: Vec<i32> = p[4..8].iter().map(|x| x.parse().unwrap_or(0)).collect();
                     (c.burn, c.burn_total, c.cook, c.cook_total) = (n[0], n[1], n[2], n[3]);
                     boxes.insert((pos[0], pos[1], pos[2]), c);
+                }
+            }
+        } else if let Some(v) = l.strip_prefix("banner ") {
+            let p: Vec<&str> = v.split_whitespace().collect();
+            if p.len() >= 4 {
+                if let (Ok(x), Ok(y), Ok(z)) = (p[0].parse(), p[1].parse(), p[2].parse()) {
+                    banners.insert((x, y, z), parse_patterns(p[3]));
                 }
             }
         } else if let Some(v) = l.strip_prefix("loot ") {
@@ -2298,9 +2416,10 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
             if p.len() >= 6 {
                 let n: Vec<i32> = [0, 1, 2, 3, 5].iter().map(|&k| p[k].parse().unwrap_or(-1)).collect();
                 let damage = p.get(6).and_then(|d| d.parse().ok()).unwrap_or(0);
+                let patterns = p.get(7).map(|t| parse_patterns(t)).unwrap_or_default();
                 if let (Some(c), Some(item)) = (boxes.get_mut(&(n[0], n[1], n[2])), item_id(p[4])) {
                     if let Some(slot) = c.slots.get_mut(n[3].max(0) as usize) {
-                        *slot = Some(ItemStack { damage, ..survival::stack(item, n[4].max(1)) });
+                        *slot = Some(ItemStack { damage, patterns, ..survival::stack(item, n[4].max(1)) });
                     }
                 }
             }
@@ -2369,6 +2488,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
         containers: Mutex::new(boxes),
         signs: Mutex::new(signs),
         loot: Mutex::new(loot),
+        banners: Mutex::new(banners),
         open_box: Mutex::new(None),
         next_id: AtomicI32::new(1_000_000),
         dice: Mutex::new(Dice(seed | 1)),
@@ -2412,9 +2532,9 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                 }
             }
         }
-        for (i, name, n, damage) in &items {
+        for (i, name, n, damage, patterns) in &items {
             if let (true, Some(item)) = (*i < inv.player.len(), item_id(name)) {
-                inv.player[*i] = Some(ItemStack { damage: *damage, ..survival::stack(item, *n) });
+                inv.player[*i] = Some(ItemStack { damage: *damage, patterns: patterns.clone(), ..survival::stack(item, *n) });
             }
         }
     }
@@ -2513,6 +2633,14 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                 for ((x, y, z), lines) in writing {
                     game.set_text(x, y, z, Some(lines));
                 }
+                let flags: Vec<((i32, i32, i32), Vec<(String, String)>)> = world
+                    .banners
+                    .lock()
+                    .map(|b| b.iter().filter(|((x, _, z), _)| (x >> 4, z >> 4) == (*cx, *cz)).map(|(k, v)| (*k, v.clone())).collect())
+                    .unwrap_or_default();
+                for ((x, y, z), layers) in flags {
+                    game.set_banner(x, y, z, Some(layers_for_world(&layers)));
+                }
                 // Proper light: caves, overhangs, torches the player placed.
                 let light = game.world.lock().ok().map(|w| light::compute(&w, *cx, *cz));
                 if let Some(light) = light {
@@ -2572,6 +2700,23 @@ fn find_spawn(g: &crate::world::gen::chunk::Generator) -> (f64, f64, f64) {
     (spot.0 as f64 + 0.5, 100.0, spot.1 as f64 + 0.5)
 }
 
+/// Patterns written as "stripe_top:red,cross:blue" ("-" for none).
+fn patterns_text(p: &[(String, String)]) -> String {
+    if p.is_empty() {
+        "-".into()
+    } else {
+        p.iter().map(|(a, b)| format!("{a}:{b}")).collect::<Vec<_>>().join(",")
+    }
+}
+
+fn parse_patterns(t: &str) -> Vec<(String, String)> {
+    t.split(',').filter_map(|e| e.split_once(':')).map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+fn layers_for_world(p: &[(String, String)]) -> Vec<(String, [u8; 3])> {
+    p.iter().map(|(a, b)| (a.clone(), crate::world::mesh::dye_colour(b))).collect()
+}
+
 fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\n', "\\n").replace('\u{1f}', " ")
 }
@@ -2591,6 +2736,19 @@ fn unescape(s: &str) -> String {
         }
     }
     out
+}
+
+/// The pattern picked in the loom.
+pub fn loom_pick(pattern: String) {
+    let Some((_world, game)) = LOCAL.lock().ok().and_then(|l| l.clone()) else { return };
+    if let Ok(mut inv) = game.inventory.lock() {
+        if let Some(w) = inv.open.as_mut().filter(|w| w.id == LOOM) {
+            w.chosen = Some(pattern);
+            loom_update(w);
+        }
+    }
+    sound::play("ui.loom.select_pattern", 1.0, 1.0);
+    game.emit_inventory();
 }
 
 /// A singleplayer world is open.

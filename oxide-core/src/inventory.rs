@@ -24,11 +24,14 @@ pub struct Window {
     pub state: i32,
     /// Furnace numbers: fuel left, fuel total, cooking done, cooking total.
     pub data: [i32; 4],
+    /// Looms: the patterns on offer, and the one picked.
+    pub options: Vec<String>,
+    pub chosen: Option<String>,
 }
 
 impl Window {
     pub fn new(id: i32, menu: &str, title: &str, own: usize) -> Window {
-        Window { id, menu: menu.into(), title: title.into(), slots: vec![None; own + 36], state: 0, data: [0; 4] }
+        Window { id, menu: menu.into(), title: title.into(), slots: vec![None; own + 36], state: 0, data: [0; 4], options: Vec::new(), chosen: None }
     }
 }
 
@@ -89,6 +92,9 @@ pub struct InventoryView {
     /// (0..1), or -1 for other windows.
     pub progress: f32,
     pub fuel: f32,
+    /// Looms: patterns to pick from (id, name), and the one picked.
+    pub options: Vec<(String, String)>,
+    pub chosen: Option<String>,
 }
 
 impl Inventory {
@@ -107,6 +113,8 @@ impl Inventory {
             armor: self.player[5..9].iter().flatten().map(|s| crate::survival::armour(s.item_name()).0).sum::<i32>().min(20),
             progress: self.furnace(2, 3),
             fuel: self.furnace(0, 1),
+            options: self.open.as_ref().map(|w| w.options.iter().map(|o| (o.clone(), crate::world::banner::pretty(o))).collect()).unwrap_or_default(),
+            chosen: self.open.as_ref().and_then(|w| w.chosen.clone()),
         }
     }
 
@@ -248,7 +256,7 @@ impl Inventory {
         let title = nbt::read_network(r).map(|t| nbt::component_text(&t)).unwrap_or_default();
         let menu = MENUS.get(menu as usize).copied().unwrap_or("generic_9x3").to_string();
         let own = own_slots(&menu);
-        self.open = Some(Window { id, menu, title, slots: vec![None; own + 36], state: 0, data: [0; 4] });
+        self.open = Some(Window { id, menu, title, slots: vec![None; own + 36], state: 0, data: [0; 4], options: Vec::new(), chosen: None });
         self.mirror_to_open();
         Ok(())
     }
@@ -331,7 +339,7 @@ mod tests {
     fn chest_mirrors_player_inventory() {
         let mut inv = Inventory::default();
         inv.player[36] = Some(ItemStack { item: 1, count: 3, ..Default::default() });
-        inv.open = Some(Window { id: 4, menu: "generic_9x3".into(), title: String::new(), slots: vec![None; 63], state: 0, data: [0; 4] });
+        inv.open = Some(Window { id: 4, menu: "generic_9x3".into(), title: String::new(), slots: vec![None; 63], state: 0, data: [0; 4], options: Vec::new(), chosen: None });
         inv.mirror_to_open();
         assert_eq!(inv.open.as_ref().unwrap().slots[54].as_ref().unwrap().count, 3);
         inv.set_window_slot(4, 54, None);

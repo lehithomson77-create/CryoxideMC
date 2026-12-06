@@ -16,6 +16,8 @@ pub struct ItemStack {
     pub max_damage: i32,
     pub name: Option<String>,
     pub enchanted: bool,
+    /// Banners: their pattern layers (pattern, dye colour), bottom first.
+    pub patterns: Vec<(String, String)>,
 }
 
 impl ItemStack {

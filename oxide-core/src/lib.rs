@@ -181,6 +181,10 @@ enum Command {
     ClearInvite {
         id: String,
     },
+    /// The pattern picked in a loom.
+    LoomPick {
+        pattern: String,
+    },
     /// The words for a sign.
     SignText {
         x: i32,
@@ -464,6 +468,7 @@ fn handle(command: Command) {
                 g.close_window();
             }
         }
+        Command::LoomPick { pattern } => local::loom_pick(pattern),
         Command::SignText { x, y, z, lines } => {
             if local::is_running() {
                 local::sign_text(x, y, z, lines);

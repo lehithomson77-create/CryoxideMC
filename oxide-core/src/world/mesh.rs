@@ -64,6 +64,48 @@ pub fn dye_colour(dye: &str) -> [u8; 3] {
     [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
 }
 
+/// A banner's pattern layers, as tinted quads just off its flag.
+fn banner_layers(mesh: &mut Vec<Vertex>, indices: &mut Vec<u32>, state: u16, layers: &[(String, [u8; 3])], at: [f32; 3], light: [u8; 4], models: &ModelSet) {
+    let name = super::blocks::BLOCKS[block_index(state as u32)].name;
+    let props = super::block::state_props(state as u32);
+    let prop = |k: &str| props.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+    let k = 2.0 / 3.0;
+    let (x1, x2) = (1.33, 14.67);
+    let (y1, y2, back_z, turn) = if name.ends_with("_wall_banner") {
+        (14.0 - 40.0 * k, 14.0, 1.33, (super::model::facing_turn(prop("facing")) + 180) % 360)
+    } else if name.ends_with("_banner") {
+        let top = 42.0 * k - 2.0 * k;
+        (top - 40.0 * k, top, 8.67, super::model::rotation_turn(prop("rotation")))
+    } else {
+        return;
+    };
+    let front_z = back_z + k;
+    for (i, (pattern, colour)) in layers.iter().take(16).enumerate() {
+        let Some(&(front, back)) = models.banner_layers.get(pattern) else { continue };
+        // Each layer a hair further out than the last.
+        let lift = 0.02 * (i as f32 + 1.0);
+        let color = [colour[0], colour[1], colour[2], 255];
+        for (tex, corners) in [
+            (front, [[x1, y2, front_z + lift], [x2, y2, front_z + lift], [x2, y1, front_z + lift], [x1, y1, front_z + lift]]),
+            (back, [[x2, y2, back_z - lift], [x1, y2, back_z - lift], [x1, y1, back_z - lift], [x2, y1, back_z - lift]]),
+        ] {
+            let (slot, u, v) = tex;
+            let uvs = [[0.0, 0.0], [u, 0.0], [u, v], [0.0, v]];
+            let start = mesh.len() as u32;
+            for c in 0..4 {
+                let p = super::model::place(corners[c], 0, turn);
+                mesh.push(Vertex {
+                    pos: [at[0] + p[0] / 16.0, at[1] + p[1] / 16.0, at[2] + p[2] / 16.0],
+                    uv: atlas_uv(models.atlas.uv(slot, uvs[c][0], uvs[c][1])),
+                    color,
+                    light,
+                });
+            }
+            indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+        }
+    }
+}
+
 /// The writing on a sign, as quads in front of its board.
 fn sign_text(mesh: &mut Vec<Vertex>, indices: &mut Vec<u32>, state: u16, lines: &[String; 4], at: [f32; 3], light: [u8; 4], models: &ModelSet) {
     if models.glyphs.len() < 128 {
@@ -347,6 +389,10 @@ fn build_textured(world: &World, cx: i32, sy: usize, cz: i32, models: &ModelSet)
                         mesh.indices.extend_from_slice(&quad);
                     }
                 }
+                if let Some(layers) = world.banners.get(&(base_x + x, base_y + y, base_z + z)) {
+                    let at = [x as f32, y as f32, z as f32];
+                    banner_layers(&mut mesh.vertices, &mut mesh.indices, state, layers, at, own_light, models);
+                }
                 if let Some(lines) = world.texts.get(&(base_x + x, base_y + y, base_z + z)) {
                     let at = [x as f32, y as f32, z as f32];
                     sign_text(&mut mesh.vertices, &mut mesh.indices, state, lines, at, own_light, models);
@@ -536,7 +582,7 @@ mod tests {
         let mut full = vec![false; n];
         quads[1] = baked;
         full[1] = true;
-        let set = ModelSet { atlas, quads, full_opaque: full, translucent: vec![false; n], water: 2, lava: 3, mobs: Default::default(), glyphs: Vec::new(), skin_slots: (0, 0) };
+        let set = ModelSet { atlas, quads, full_opaque: full, translucent: vec![false; n], water: 2, lava: 3, mobs: Default::default(), glyphs: Vec::new(), skin_slots: (0, 0), banner_layers: Default::default() };
         let w = world_with(&[(3, 3, 3, 1), (4, 3, 3, 1)]);
         let m = build_section(&w, 0, 0, 0, Some(&set));
         assert_eq!(m.vertices.len(), 40);

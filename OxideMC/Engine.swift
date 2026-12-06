@@ -387,6 +387,8 @@ final class Engine: ObservableObject {
         return nil
     }
 
+    func loomPick(_ pattern: String) { send(["cmd": "loom_pick", "pattern": pattern]) }
+
     func refreshOxideFriends() { send(["cmd": "refresh_oxide_friends"]) }
     func requestFriend(_ name: String) { send(["cmd": "oxide_friend_request", "name": name.trimmingCharacters(in: .whitespaces)]) }
     func acceptFriend(_ uuid: String) { send(["cmd": "oxide_friend_accept", "uuid": uuid]) }
@@ -551,6 +553,11 @@ final class Engine: ObservableObject {
             state.title = text("title")
             state.slots = (event["slots"] as? [Any] ?? []).map { SlotItem($0) }
             state.carried = SlotItem(event["carried"])
+            state.loomOptions = (event["options"] as? [[Any]] ?? []).compactMap { pair in
+                guard pair.count == 2, let id = pair[0] as? String, let name = pair[1] as? String else { return nil }
+                return LoomOption(id: id, name: name)
+            }
+            state.loomChosen = event["chosen"] as? String
             state.progress = (event["progress"] as? NSNumber)?.doubleValue ?? -1
             state.fuel = (event["fuel"] as? NSNumber)?.doubleValue ?? -1
             armor = (event["armor"] as? NSNumber)?.intValue ?? armor

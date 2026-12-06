@@ -660,6 +660,7 @@ impl Game {
             let Ok(mut w) = self.world.lock() else { return };
             w.unload(cx, cz);
             w.texts.retain(|&(x, _, z), _| (x >> 4, z >> 4) != (cx, cz));
+            w.banners.retain(|&(x, _, z), _| (x >> 4, z >> 4) != (cx, cz));
             (w.min_y, w.section_count())
         };
         if let Ok(mut d) = self.dirty.lock() {
@@ -728,6 +729,23 @@ impl Game {
                 }
                 None => {
                     w.texts.remove(&(x, y, z));
+                }
+            }
+            w.min_y
+        };
+        self.mark(x >> 4, ((y - min_y) >> 4) as usize, z >> 4);
+    }
+
+    /// Sets (or clears) a banner's pattern layers, and redraws it.
+    pub fn set_banner(&self, x: i32, y: i32, z: i32, layers: Option<Vec<(String, [u8; 3])>>) {
+        let min_y = {
+            let Ok(mut w) = self.world.lock() else { return };
+            match layers {
+                Some(l) => {
+                    w.banners.insert((x, y, z), l);
+                }
+                None => {
+                    w.banners.remove(&(x, y, z));
                 }
             }
             w.min_y

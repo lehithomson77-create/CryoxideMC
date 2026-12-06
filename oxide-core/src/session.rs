@@ -458,10 +458,13 @@ impl Session {
                 play_cb::LEVEL_CHUNK_WITH_LIGHT => {
                     if let Some(game) = &self.game {
                         let count = game.world.lock().map(|w| w.section_count()).unwrap_or(24);
-                        let (cx, cz, sections, light, signs) = crate::world::chunk::read_chunk_packet_with_signs(&mut r, count)?;
+                        let (cx, cz, sections, light, signs, banners) = crate::world::chunk::read_chunk_packet_with_signs(&mut r, count)?;
                         game.load_chunk(cx, cz, sections, light);
                         for ((x, y, z), lines) in signs {
                             game.set_text(x, y, z, Some(lines));
+                        }
+                        for ((x, y, z), layers) in banners {
+                            game.set_banner(x, y, z, Some(layers));
                         }
                     }
                 }
@@ -471,6 +474,9 @@ impl Session {
                     let tag = crate::proto::nbt::read_network(&mut r)?;
                     if let (Some(game), Some(lines)) = (&self.game, crate::world::chunk::sign_lines(&tag)) {
                         game.set_text(x, y, z, Some(lines));
+                    }
+                    if let (Some(game), Some(layers)) = (&self.game, crate::world::chunk::banner_layers(&tag)) {
+                        game.set_banner(x, y, z, Some(layers));
                     }
                 }
                 play_cb::OPEN_SIGN_EDITOR => {

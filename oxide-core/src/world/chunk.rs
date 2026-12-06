@@ -84,6 +84,8 @@ pub struct World {
     pub height: i32,
     /// What's written on signs, by position (four lines).
     pub texts: HashMap<(i32, i32, i32), [String; 4]>,
+    /// Banner pattern layers by position (pattern, colour).
+    pub banners: HashMap<(i32, i32, i32), Vec<(String, [u8; 3])>>,
 }
 
 #[inline]
@@ -95,6 +97,7 @@ impl World {
     pub fn new(min_y: i32, height: i32) -> Self {
         World {
             texts: HashMap::new(),
+            banners: HashMap::new(),
             chunks: HashMap::new(),
             min_y,
             height,
@@ -281,7 +284,7 @@ pub fn read_sections(data: &[u8], count: usize) -> WireResult<Vec<Option<Section
 /// position and sections.
 /// A chunk packet: position, blocks, and light (None if unreadable).
 pub fn read_chunk_packet(r: &mut Reader, section_count: usize) -> WireResult<(i32, i32, Vec<Option<Section>>, Option<LightData>)> {
-    read_chunk_packet_with_signs(r, section_count).map(|(x, z, s, l, _)| (x, z, s, l))
+    read_chunk_packet_with_signs(r, section_count).map(|(x, z, s, l, _, _)| (x, z, s, l))
 }
 
 /// What's written on a sign, from its block entity data (four lines).
@@ -294,12 +297,28 @@ pub fn sign_lines(tag: &crate::proto::nbt::Tag) -> Option<[String; 4]> {
     Some(out)
 }
 
+/// A banner's pattern layers, from its block entity data.
+pub fn banner_layers(tag: &crate::proto::nbt::Tag) -> Option<Vec<(String, [u8; 3])>> {
+    let list = tag.get("patterns")?.as_list();
+    let layers: Vec<(String, [u8; 3])> = list
+        .iter()
+        .filter_map(|l| {
+            let pattern = l.get("pattern").and_then(|p| p.as_str().map(String::from).or_else(|| p.get("asset_id").and_then(|a| a.as_str()).map(String::from)))?;
+            let colour = l.get("color").and_then(|c| c.as_str()).unwrap_or("white");
+            let id = pattern.trim_start_matches("minecraft:").trim_start_matches("banner/").to_string();
+            Some((id, super::mesh::dye_colour(colour)))
+        })
+        .collect();
+    (!layers.is_empty()).then_some(layers)
+}
+
 /// A chunk packet, and the writing on its signs (block position, lines).
+/// Signs and banners found in a chunk packet.
+pub type Signs = Vec<((i32, i32, i32), [String; 4])>;
+pub type Banners = Vec<((i32, i32, i32), Vec<(String, [u8; 3])>)>;
+
 #[allow(clippy::type_complexity)]
-pub fn read_chunk_packet_with_signs(
-    r: &mut Reader,
-    section_count: usize,
-) -> WireResult<(i32, i32, Vec<Option<Section>>, Option<LightData>, Vec<((i32, i32, i32), [String; 4])>)> {
+pub fn read_chunk_packet_with_signs(r: &mut Reader, section_count: usize) -> WireResult<(i32, i32, Vec<Option<Section>>, Option<LightData>, Signs, Banners)> {
     let x = r.i32()?;
     let z = r.i32()?;
     let heightmaps = r.varint()?;
@@ -318,6 +337,7 @@ pub fn read_chunk_packet_with_signs(
     let sections = read_sections(data, section_count)?;
     // Block entities (chests, signs…): packed x/z, y, type, data.
     let mut signs = Vec::new();
+    let mut banners = Vec::new();
     let light = (|| -> WireResult<LightData> {
         let n = r.varint()?;
         if n < 0 || n as usize > r.remaining() {
@@ -328,14 +348,18 @@ pub fn read_chunk_packet_with_signs(
             let y = r.i16()?;
             r.varint()?;
             let tag = crate::proto::nbt::read_network(r)?;
+            let pos = (x * 16 + (xz >> 4) as i32, y as i32, z * 16 + (xz & 15) as i32);
             if let Some(lines) = sign_lines(&tag) {
-                signs.push(((x * 16 + (xz >> 4) as i32, y as i32, z * 16 + (xz & 15) as i32), lines));
+                signs.push((pos, lines));
+            }
+            if let Some(layers) = banner_layers(&tag) {
+                banners.push((pos, layers));
             }
         }
         read_light(r, section_count + 2)
     })()
     .ok();
-    Ok((x, z, sections, light, signs))
+    Ok((x, z, sections, light, signs, banners))
 }
 
 /// A packed block position (x 26 bits, z 26 bits, y 12 bits).

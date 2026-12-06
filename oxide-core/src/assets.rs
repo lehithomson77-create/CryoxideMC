@@ -1319,6 +1319,16 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas, ItemAtlas), String> {
         mobs.insert(name.to_string(), Arc::new(crate::world::mobs::MobModel { parts }));
     }
     let glyphs = b.glyphs();
+    // Banner patterns: the flag's front and back of each picture.
+    let mut banner_layers = HashMap::new();
+    for p in crate::world::banner::all() {
+        let t = format!("entity/banner/{p}");
+        if b.zip.has(&format!("assets/minecraft/textures/{t}.png")) {
+            let front = b.region(&t, 1, 1, 20, 40);
+            let back = b.region(&t, 22, 1, 20, 40);
+            banner_layers.insert(p.to_string(), (front, back));
+        }
+    }
     // Blank slots for other players' skins, filled in when they arrive.
     let per_skin = crate::world::mobs::def("player").map(|d| d.parts.len() as u16 * 6).unwrap_or(0);
     let skin_count = per_skin * crate::skins::MAX_SKINS;
@@ -1360,7 +1370,7 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas, ItemAtlas), String> {
         }
     }
     Ok((
-        ModelSet { atlas, quads, full_opaque, translucent, water, lava, mobs, glyphs, skin_slots },
+        ModelSet { atlas, quads, full_opaque, translucent, water, lava, mobs, glyphs, skin_slots, banner_layers },
         Atlas { width: atlas.width, height: atlas.height, pixels },
         item_atlas,
     ))

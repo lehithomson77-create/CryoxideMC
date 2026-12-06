@@ -359,6 +359,8 @@ pub struct ModelSet {
     pub glyphs: Vec<(u16, f32)>,
     /// Blank atlas slots kept for players' skins: the first, and how many.
     pub skin_slots: (u16, u16),
+    /// Banner pattern pictures: the flag's front and back (slot, u, v).
+    pub banner_layers: std::collections::HashMap<String, ((u16, f32, f32), (u16, f32, f32))>,
 }
 
 /// The quarter turn (0, 90, 180, 270) a model takes for a facing: models
