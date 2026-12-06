@@ -63,6 +63,9 @@ pub mod play_sb {
     pub const PLAYER_INPUT: i32 = 0x2b;
     pub const CLIENT_TICK_END: i32 = 0x0d;
     pub const SET_CARRIED_ITEM: i32 = 0x36;
+    pub const PLAYER_ACTION: i32 = 0x29;
+    pub const USE_ITEM_ON: i32 = 0x42;
+    pub const PUNCH: i32 = 0x2e;
 }
 
 pub mod play_cb {
@@ -85,4 +88,5 @@ pub mod play_cb {
     pub const RESPAWN: i32 = 0x54;
     pub const SET_HEALTH: i32 = 0x6a;
     pub const SET_HELD_SLOT: i32 = 0x6b;
+    pub const GAME_EVENT: i32 = 0x27;
 }

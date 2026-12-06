@@ -409,7 +409,7 @@ impl Session {
                     self.send(&p::pong(play_sb::PONG, v))?;
                 }
                 play_cb::LOGIN => {
-                    let (index, name) = p::read_login_dimension(&mut r)?;
+                    let (index, name, mode) = p::read_login_dimension(&mut r)?;
                     let (min_y, height) = self.dimension(index, &name);
                     self.current_dim = name.clone();
                     match &self.game {
@@ -421,14 +421,20 @@ impl Session {
                             self.game = Some(game);
                         }
                     }
+                    if let Some(game) = &self.game {
+                        game.set_mode(mode);
+                    }
                     emit(Event::Joined {
                         server: self.host.clone(),
                         version: GAME_VERSION.to_string(),
                     });
                 }
                 play_cb::RESPAWN => {
-                    let (index, name) = p::read_respawn_dimension(&mut r)?;
+                    let (index, name, mode) = p::read_respawn_dimension(&mut r)?;
                     let (min_y, height) = self.dimension(index, &name);
+                    if let Some(game) = &self.game {
+                        game.set_mode(mode);
+                    }
                     // Same dimension (respawning after death): keep the world.
                     if name != self.current_dim {
                         if let Some(game) = &self.game {
@@ -488,6 +494,16 @@ impl Session {
                 play_cb::SET_HEALTH => {
                     let (health, food) = p::read_health(&mut r)?;
                     emit(Event::Health { health, food });
+                }
+                play_cb::GAME_EVENT => {
+                    let event = r.u8()?;
+                    let value = r.f32()?;
+                    // 3: the game mode changed.
+                    if event == 3 {
+                        if let Some(game) = &self.game {
+                            game.set_mode(value.clamp(0.0, 3.0) as u8);
+                        }
+                    }
                 }
                 play_cb::SET_HELD_SLOT => {
                     let slot = r.varint()?;

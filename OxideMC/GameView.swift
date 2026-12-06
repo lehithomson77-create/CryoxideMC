@@ -234,16 +234,79 @@ struct Hotbar: View {
     }
 }
 
+/// The crosshair, with a ring that fills while a block is being broken.
 struct Crosshair: View {
     var body: some View {
-        ZStack {
-            Rectangle().frame(width: 2, height: 20)
-            Rectangle().frame(width: 20, height: 2)
+        TimelineView(.animation) { _ in
+            let progress = CGFloat(oxide_break_progress())
+            ZStack {
+                Rectangle().frame(width: 2, height: 20)
+                Rectangle().frame(width: 20, height: 2)
+                if progress >= 0 {
+                    Circle()
+                        .stroke(.black.opacity(0.35), lineWidth: 4)
+                        .frame(width: 34, height: 34)
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 34, height: 34)
+                }
+            }
         }
         .foregroundStyle(.white.opacity(0.9))
         .shadow(color: .black.opacity(0.6), radius: 1)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// Bedrock-style touch on the world: drag to look, tap to place or use,
+/// hold still to break (and keep holding to break more while looking).
+final class WorldTouch {
+    private var start = Date()
+    private var moved: CGFloat = 0
+    private var last: CGSize = .zero
+    private var breaking = false
+    private var holdTimer: DispatchWorkItem?
+    private var down = false
+
+    static let holdDelay = 0.35
+    static let tapTime = 0.3
+    static let slop: CGFloat = 12
+
+    func changed(_ translation: CGSize, lookSpeed: Float) {
+        if !down {
+            down = true
+            start = Date()
+            moved = 0
+            last = .zero
+            breaking = false
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.down, self.moved < Self.slop else { return }
+                self.breaking = true
+                oxide_action(1)
+            }
+            holdTimer = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdDelay, execute: work)
+        }
+        let dx = translation.width - last.width
+        let dy = translation.height - last.height
+        last = translation
+        moved = max(moved, (translation.width * translation.width + translation.height * translation.height).squareRoot())
+        oxide_look(Float(dx) * lookSpeed, Float(dy) * lookSpeed)
+    }
+
+    func ended() {
+        holdTimer?.cancel()
+        holdTimer = nil
+        if breaking {
+            oxide_action(2)
+        } else if Date().timeIntervalSince(start) < Self.tapTime && moved < Self.slop {
+            oxide_action(3)
+        }
+        down = false
+        breaking = false
     }
 }
 
@@ -276,7 +339,7 @@ struct GameView: View {
     @ObservedObject private var engine = Engine.shared
     @StateObject private var controls = TouchControls()
     @Environment(\.dismiss) private var dismiss
-    @State private var lastDrag: CGSize = .zero
+    @State private var touch = WorldTouch()
     @State private var chatOpen = false
     @State private var paused = false
     @State private var showInventoryNote = false
@@ -290,18 +353,14 @@ struct GameView: View {
             ZStack {
                 MetalView().ignoresSafeArea()
 
-                // Drag anywhere that isn't a button to look around.
+                // Anywhere that isn't a button: drag to look, tap to place,
+                // hold to break.
                 Color.clear
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0)
-                            .onChanged { v in
-                                let dx = v.translation.width - lastDrag.width
-                                let dy = v.translation.height - lastDrag.height
-                                lastDrag = v.translation
-                                oxide_look(Float(dx) * lookSpeed, Float(dy) * lookSpeed)
-                            }
-                            .onEnded { _ in lastDrag = .zero }
+                            .onChanged { v in touch.changed(v.translation, lookSpeed: lookSpeed) }
+                            .onEnded { _ in touch.ended() }
                     )
 
                 Crosshair()

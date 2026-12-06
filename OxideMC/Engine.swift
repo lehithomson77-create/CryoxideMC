@@ -36,6 +36,10 @@ final class Engine: ObservableObject {
     @Published var health: Float = 20
     @Published var food = 20
     @Published var heldSlot = 0
+    /// The game's textures: "", "downloading", "loading", "ready" or "error".
+    @Published var assetsState = ""
+    @Published var assetsProgress: Float = 0
+    @Published var assetsMessage = ""
 
     let gameVersion: String
     private var timer: Timer?
@@ -49,6 +53,19 @@ final class Engine: ObservableObject {
             gameVersion = "?"
         }
         playerName = UserDefaults.standard.string(forKey: "playerName")
+        // Downloaded game files live in Application Support (not backed up
+        // to iCloud: they can always be fetched again).
+        if var dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Minecraft", isDirectory: true) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? dir.setResourceValues(values)
+            let data = try? JSONSerialization.data(withJSONObject: ["cmd": "set_data_dir", "path": dir.path])
+            if let data, let json = String(data: data, encoding: .utf8) {
+                json.withCString { oxide_send($0) }
+            }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             self?.drain()
         }
@@ -191,6 +208,10 @@ final class Engine: ObservableObject {
             food = (event["food"] as? NSNumber)?.intValue ?? food
         case "held_slot":
             heldSlot = (event["slot"] as? NSNumber)?.intValue ?? heldSlot
+        case "assets":
+            assetsState = text("state")
+            assetsProgress = (event["progress"] as? NSNumber)?.floatValue ?? 0
+            assetsMessage = text("message")
         case "disconnected":
             let reason = text("reason")
             if connecting || inGame {

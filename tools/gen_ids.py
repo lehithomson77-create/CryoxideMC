@@ -19,11 +19,12 @@ WANT = {
     ("game", "serverbound"): ["accept_teleportation", "chat_ack", "chat_command", "chat", "chunk_batch_received",
                               "client_information", "configuration_acknowledged", "cookie_response", "keep_alive",
                               "player_loaded", "pong", "resource_pack", "move_player_pos_rot", "player_input",
-                              "client_tick_end", "set_carried_item"],
+                              "client_tick_end", "set_carried_item", "player_action", "use_item_on", "punch"],
     ("game", "clientbound"): ["chunk_batch_finished", "cookie_request", "disconnect", "disguised_chat", "keep_alive",
                               "login", "ping", "player_chat", "player_position", "resource_pack_push",
                               "start_configuration", "system_chat", "level_chunk_with_light", "forget_level_chunk",
-                              "block_update", "section_blocks_update", "respawn", "set_health", "set_held_slot"],
+                              "block_update", "section_blocks_update", "respawn", "set_health", "set_held_slot",
+                              "game_event"],
 }
 MODS = {"login": "login", "configuration": "config", "game": "play"}
 

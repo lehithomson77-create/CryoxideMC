@@ -1,0 +1,892 @@
+//! The game's own textures and block models. OxideMC ships none of
+//! Mojang's art: after a Microsoft sign-in (which proves the player owns the
+//! game) it downloads the official client jar from Mojang, the same file the
+//! Java launcher fetches, keeps it in the app's data folder, and reads the
+//! block textures, blockstates and models out of it here.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use serde_json::Value;
+
+use crate::world::block::state_props;
+use crate::world::blocks::{BLOCKS, STATE_COUNT};
+use crate::world::model::{self, AtlasLayout, Dir, Element, ElementRotation, FaceDef, ModelSet, Placed, Quad};
+use crate::{emit, Event};
+
+const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+const ATLAS_COLUMNS: u32 = 64;
+
+/// The block texture atlas: RGBA, `width` × `height`.
+pub struct Atlas {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+static DATA_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+static MODELS: Mutex<Option<Arc<ModelSet>>> = Mutex::new(None);
+static ATLAS: Mutex<Option<Arc<Atlas>>> = Mutex::new(None);
+static ATLAS_VERSION: AtomicU64 = AtomicU64::new(0);
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_data_dir(path: PathBuf) {
+    if let Ok(mut d) = DATA_DIR.lock() {
+        *d = Some(path);
+    }
+}
+
+pub fn current_models() -> Option<Arc<ModelSet>> {
+    MODELS.lock().ok().and_then(|m| m.clone())
+}
+
+/// The atlas and a number that changes whenever it does (0: none yet).
+pub fn atlas() -> (u64, Option<Arc<Atlas>>) {
+    (ATLAS_VERSION.load(Ordering::SeqCst), ATLAS.lock().ok().and_then(|a| a.clone()))
+}
+
+fn status(state: &str, progress: f32, message: &str) {
+    emit(Event::Assets { state: state.into(), progress, message: message.into() });
+}
+
+fn jar_path() -> Option<PathBuf> {
+    let dir = DATA_DIR.lock().ok()?.clone()?;
+    Some(dir.join(format!("client-{}.jar", crate::proto::ids::GAME_VERSION)))
+}
+
+/// Loads the game's files in the background, downloading them first if
+/// `may_download` (only after a Microsoft sign-in) and they aren't here yet.
+pub fn ensure(may_download: bool) {
+    if current_models().is_some() || BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(move || {
+        let result = load(may_download);
+        BUSY.store(false, Ordering::SeqCst);
+        match result {
+            Ok(true) => status("ready", 1.0, "Textures ready"),
+            Ok(false) => {}
+            Err(e) => status("error", 0.0, &e),
+        }
+    });
+}
+
+fn load(may_download: bool) -> Result<bool, String> {
+    let Some(path) = jar_path() else { return Ok(false) };
+    if !path.exists() {
+        if !may_download {
+            return Ok(false);
+        }
+        download(&path)?;
+    }
+    status("loading", 0.0, "Loading textures…");
+    let data = std::fs::read(&path).map_err(|e| format!("Couldn't read the game files: {e}"))?;
+    let zip = match Zip::parse(&data) {
+        Ok(z) => z,
+        Err(e) => {
+            // A broken download: throw it away so the next sign-in fetches it again.
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+    };
+    let (set, atlas) = build(&zip)?;
+    let set = Arc::new(set);
+    if let Ok(mut a) = ATLAS.lock() {
+        *a = Some(Arc::new(atlas));
+    }
+    ATLAS_VERSION.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut m) = MODELS.lock() {
+        *m = Some(set.clone());
+    }
+    if let Some(game) = crate::current_game() {
+        game.set_models(Some(set));
+    }
+    Ok(true)
+}
+
+fn get_json(agent: &ureq::Agent, url: &str) -> Result<Value, String> {
+    let body = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("Couldn't reach Mojang: {e}"))?
+        .into_string()
+        .map_err(|e| e.to_string())?;
+    serde_json::from_str(&body).map_err(|e| e.to_string())
+}
+
+fn download(path: &PathBuf) -> Result<(), String> {
+    use sha1::{Digest, Sha1};
+    status("downloading", 0.0, "Getting Minecraft's textures from Mojang…");
+    let agent = ureq::AgentBuilder::new().user_agent("OxideMC").build();
+    let manifest = get_json(&agent, MANIFEST)?;
+    let version = crate::proto::ids::GAME_VERSION;
+    let url = manifest
+        .get("versions")
+        .and_then(|v| v.as_array())
+        .and_then(|vs| vs.iter().find(|v| v.get("id").and_then(|i| i.as_str()) == Some(version)))
+        .and_then(|v| v.get("url"))
+        .and_then(|u| u.as_str())
+        .ok_or_else(|| format!("Mojang doesn't list version {version}"))?
+        .to_string();
+    let info = get_json(&agent, &url)?;
+    let client = info.pointer("/downloads/client").ok_or("No client download listed")?;
+    let jar_url = client.get("url").and_then(|u| u.as_str()).ok_or("No client download listed")?;
+    let sha = client.get("sha1").and_then(|u| u.as_str()).unwrap_or("").to_string();
+    let size = client.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
+
+    let mut reader = agent
+        .get(jar_url)
+        .call()
+        .map_err(|e| format!("Couldn't download the game files: {e}"))?
+        .into_reader();
+    let mut data = Vec::with_capacity(size as usize);
+    let mut buf = vec![0u8; 1 << 16];
+    let mut last = -1i32;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("Download interrupted: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+        if size > 0 {
+            let pct = (data.len() as u64 * 100 / size) as i32;
+            if pct / 2 != last / 2 {
+                last = pct;
+                status("downloading", pct as f32 / 100.0, &format!("Downloading textures… {pct}%"));
+            }
+        }
+    }
+    if !sha.is_empty() {
+        let mut h = Sha1::new();
+        h.update(&data);
+        let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if got != sha {
+            return Err("The download was damaged. Try again.".into());
+        }
+    }
+    let tmp = path.with_extension("part");
+    std::fs::write(&tmp, &data).map_err(|e| format!("Couldn't save the game files: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- zip
+
+struct Entry {
+    method: u16,
+    local: usize,
+    compressed: usize,
+    size: usize,
+}
+
+/// Just enough of a zip reader for a jar: the central directory, and stored
+/// or deflated entries. Only the game's assets are indexed.
+pub struct Zip<'a> {
+    data: &'a [u8],
+    entries: HashMap<String, Entry>,
+}
+
+fn u16_at(d: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(d.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn u32_at(d: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn u64_at(d: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(d.get(at..at + 8)?.try_into().ok()?))
+}
+
+impl<'a> Zip<'a> {
+    pub fn parse(data: &'a [u8]) -> Result<Zip<'a>, String> {
+        let bad = || "The game files are damaged".to_string();
+        if data.len() < 22 {
+            return Err(bad());
+        }
+        let floor = data.len().saturating_sub(22 + 65535);
+        let eocd = (floor..=data.len() - 22)
+            .rev()
+            .find(|&i| u32_at(data, i) == Some(0x0605_4b50))
+            .ok_or_else(bad)?;
+        let mut count = u16_at(data, eocd + 10).ok_or_else(bad)? as u64;
+        let mut cd = u32_at(data, eocd + 16).ok_or_else(bad)? as u64;
+        // Zip64: the real numbers are in a record the locator points to.
+        if (count == 0xFFFF || cd == 0xFFFF_FFFF) && eocd >= 20 && u32_at(data, eocd - 20) == Some(0x0706_4b50) {
+            let rec = u64_at(data, eocd - 12).ok_or_else(bad)? as usize;
+            if u32_at(data, rec) == Some(0x0606_4b50) {
+                count = u64_at(data, rec + 32).ok_or_else(bad)?;
+                cd = u64_at(data, rec + 48).ok_or_else(bad)?;
+            }
+        }
+        let mut entries = HashMap::new();
+        let mut at = cd as usize;
+        for _ in 0..count {
+            if u32_at(data, at) != Some(0x0201_4b50) {
+                return Err(bad());
+            }
+            let method = u16_at(data, at + 10).ok_or_else(bad)?;
+            let compressed = u32_at(data, at + 20).ok_or_else(bad)? as usize;
+            let size = u32_at(data, at + 24).ok_or_else(bad)? as usize;
+            let name_len = u16_at(data, at + 28).ok_or_else(bad)? as usize;
+            let extra_len = u16_at(data, at + 30).ok_or_else(bad)? as usize;
+            let comment_len = u16_at(data, at + 32).ok_or_else(bad)? as usize;
+            let local = u32_at(data, at + 42).ok_or_else(bad)? as usize;
+            let name = data.get(at + 46..at + 46 + name_len).ok_or_else(bad)?;
+            if name.starts_with(b"assets/minecraft/") {
+                if let Ok(name) = std::str::from_utf8(name) {
+                    entries.insert(name.to_string(), Entry { method, local, compressed, size });
+                }
+            }
+            at += 46 + name_len + extra_len + comment_len;
+        }
+        Ok(Zip { data, entries })
+    }
+
+    pub fn read(&self, name: &str) -> Option<Vec<u8>> {
+        let e = self.entries.get(name)?;
+        let d = self.data;
+        if u32_at(d, e.local)? != 0x0403_4b50 {
+            return None;
+        }
+        let start = e.local + 30 + u16_at(d, e.local + 26)? as usize + u16_at(d, e.local + 28)? as usize;
+        let raw = d.get(start..start + e.compressed)?;
+        match e.method {
+            0 => Some(raw.to_vec()),
+            8 => {
+                let mut out = Vec::with_capacity(e.size);
+                flate2::read::DeflateDecoder::new(raw).read_to_end(&mut out).ok()?;
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+}
+
+// ---------------------------------------------------------------- png
+
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Decodes a PNG into RGBA (not interlaced; every colour type and depth).
+pub fn decode_png(data: &[u8]) -> Result<Image, String> {
+    let bad = |m: &str| format!("Bad texture: {m}");
+    if data.len() < 8 || &data[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err(bad("not a PNG"));
+    }
+    let mut at = 8;
+    let (mut w, mut h, mut depth, mut ctype, mut interlace) = (0u32, 0u32, 0u8, 0u8, 0u8);
+    let mut palette: Vec<[u8; 3]> = Vec::new();
+    let mut trns: Vec<u8> = Vec::new();
+    let mut idat = Vec::new();
+    while at + 8 <= data.len() {
+        let len = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        let kind = &data[at + 4..at + 8];
+        let body = data.get(at + 8..at + 8 + len).ok_or_else(|| bad("cut short"))?;
+        match kind {
+            b"IHDR" => {
+                if body.len() < 13 {
+                    return Err(bad("header"));
+                }
+                w = u32::from_be_bytes(body[0..4].try_into().unwrap());
+                h = u32::from_be_bytes(body[4..8].try_into().unwrap());
+                depth = body[8];
+                ctype = body[9];
+                interlace = body[12];
+            }
+            b"PLTE" => palette = body.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+            b"tRNS" => trns = body.to_vec(),
+            b"IDAT" => idat.extend_from_slice(body),
+            b"IEND" => break,
+            _ => {}
+        }
+        at += 12 + len;
+    }
+    if w == 0 || h == 0 || w > 8192 || h > 8192 {
+        return Err(bad("size"));
+    }
+    if interlace != 0 {
+        return Err(bad("interlaced"));
+    }
+    let channels = match ctype {
+        0 => 1,
+        2 => 3,
+        3 => 1,
+        4 => 2,
+        6 => 4,
+        _ => return Err(bad("colour type")),
+    };
+    let bits = channels * depth as usize;
+    let stride = (w as usize * bits + 7) / 8;
+    let bpp = ((bits + 7) / 8).max(1);
+    let mut raw = Vec::new();
+    flate2::read::ZlibDecoder::new(&idat[..]).read_to_end(&mut raw).map_err(|_| bad("data"))?;
+    if raw.len() < (stride + 1) * h as usize {
+        return Err(bad("short data"));
+    }
+    // Undo the per-row filters.
+    let mut px = vec![0u8; stride * h as usize];
+    for y in 0..h as usize {
+        let filter = raw[y * (stride + 1)];
+        let src = &raw[y * (stride + 1) + 1..(y + 1) * (stride + 1)];
+        let (done, rest) = px.split_at_mut(y * stride);
+        let prev = if y > 0 { &done[(y - 1) * stride..] } else { &[][..] };
+        let cur = &mut rest[..stride];
+        for i in 0..stride {
+            let a = if i >= bpp { cur[i - bpp] as i32 } else { 0 };
+            let b = if y > 0 { prev[i] as i32 } else { 0 };
+            let c = if y > 0 && i >= bpp { prev[i - bpp] as i32 } else { 0 };
+            let x = src[i] as i32;
+            cur[i] = match filter {
+                0 => x,
+                1 => x + a,
+                2 => x + b,
+                3 => x + (a + b) / 2,
+                4 => {
+                    let p = a + b - c;
+                    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+                    x + if pa <= pb && pa <= pc {
+                        a
+                    } else if pb <= pc {
+                        b
+                    } else {
+                        c
+                    }
+                }
+                _ => return Err(bad("filter")),
+            } as u8;
+        }
+    }
+    // One sample (scaled to 8 bits) of row y.
+    let sample = |row: &[u8], index: usize| -> u8 {
+        match depth {
+            8 => row[index],
+            16 => row[index * 2],
+            d => {
+                let d = d as usize;
+                let bit = index * d;
+                let v = (row[bit / 8] >> (8 - d - bit % 8)) & ((1 << d) - 1) as u8;
+                if ctype == 3 {
+                    v
+                } else {
+                    (v as u32 * 255 / ((1 << d) - 1)) as u8
+                }
+            }
+        }
+    };
+    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+    for y in 0..h as usize {
+        let row = &px[y * stride..(y + 1) * stride];
+        for x in 0..w as usize {
+            let i = x * channels;
+            let out = match ctype {
+                0 => {
+                    let g = sample(row, i);
+                    [g, g, g, 255]
+                }
+                2 => [sample(row, i), sample(row, i + 1), sample(row, i + 2), 255],
+                3 => {
+                    let idx = sample(row, i) as usize;
+                    let c = palette.get(idx).copied().unwrap_or([0, 0, 0]);
+                    [c[0], c[1], c[2], trns.get(idx).copied().unwrap_or(255)]
+                }
+                4 => {
+                    let g = sample(row, i);
+                    [g, g, g, sample(row, i + 1)]
+                }
+                _ => [sample(row, i), sample(row, i + 1), sample(row, i + 2), sample(row, i + 3)],
+            };
+            rgba.extend_from_slice(&out);
+        }
+    }
+    Ok(Image { width: w, height: h, rgba })
+}
+
+// ---------------------------------------------------------------- models
+
+/// How a texture lets light through.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Alpha {
+    Opaque,
+    Cutout,
+    Translucent,
+}
+
+struct Builder<'z> {
+    zip: &'z Zip<'z>,
+    tiles: Vec<[u8; 1024]>,
+    tile_alpha: Vec<Alpha>,
+    slots: HashMap<String, u16>,
+    json: HashMap<String, Option<Value>>,
+    models: HashMap<String, Option<(Arc<Vec<Element>>, Alpha)>>,
+    atlas: AtlasLayout,
+}
+
+/// "minecraft:block/stone" or "block/stone" → "block/stone".
+fn short(id: &str) -> &str {
+    id.strip_prefix("minecraft:").unwrap_or(id)
+}
+
+fn f3(v: Option<&Value>) -> Option<[f32; 3]> {
+    let a = v?.as_array()?;
+    Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32])
+}
+
+fn value_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => b.to_string(),
+        other => other.to_string(),
+    }
+}
+
+impl<'z> Builder<'z> {
+    fn new(zip: &'z Zip<'z>) -> Self {
+        let mut b = Builder {
+            zip,
+            tiles: vec![[255u8; 1024]],
+            tile_alpha: vec![Alpha::Opaque],
+            slots: HashMap::new(),
+            json: HashMap::new(),
+            models: HashMap::new(),
+            atlas: AtlasLayout { columns: ATLAS_COLUMNS, width: ATLAS_COLUMNS * 16, height: 16 },
+        };
+        // Slot 1: the "missing" checkerboard.
+        let mut missing = [0u8; 1024];
+        for i in 0..256 {
+            let (x, y) = (i % 16, i / 16);
+            let c = if (x < 8) ^ (y < 8) { [248, 0, 248, 255] } else { [0, 0, 0, 255] };
+            missing[i * 4..i * 4 + 4].copy_from_slice(&c);
+        }
+        b.tiles.push(missing);
+        b.tile_alpha.push(Alpha::Opaque);
+        b
+    }
+
+    /// The atlas slot of a texture, loading it the first time.
+    fn slot(&mut self, id: &str) -> u16 {
+        let key = short(id).to_string();
+        if let Some(&s) = self.slots.get(&key) {
+            return s;
+        }
+        let slot = match self.zip.read(&format!("assets/minecraft/textures/{key}.png")).and_then(|d| decode_png(&d).ok()) {
+            Some(img) if self.tiles.len() < u16::MAX as usize => {
+                // Animated textures are frames stacked downwards: take the
+                // first. Then fit it to 16×16.
+                let side = img.width.min(img.height).max(1);
+                let mut tile = [0u8; 1024];
+                let mut partial = 0;
+                let mut clear = 0;
+                for y in 0..16u32 {
+                    for x in 0..16u32 {
+                        let sx = x * side / 16;
+                        let sy = y * side / 16;
+                        let si = ((sy * img.width + sx) * 4) as usize;
+                        let di = ((y * 16 + x) * 4) as usize;
+                        tile[di..di + 4].copy_from_slice(&img.rgba[si..si + 4]);
+                        match tile[di + 3] {
+                            0 => clear += 1,
+                            255 => {}
+                            _ => partial += 1,
+                        }
+                    }
+                }
+                let alpha = if partial > 16 {
+                    Alpha::Translucent
+                } else if clear + partial > 0 {
+                    Alpha::Cutout
+                } else {
+                    Alpha::Opaque
+                };
+                self.tiles.push(tile);
+                self.tile_alpha.push(alpha);
+                (self.tiles.len() - 1) as u16
+            }
+            _ => 1,
+        };
+        self.slots.insert(key, slot);
+        slot
+    }
+
+    fn model_json(&mut self, id: &str) -> Option<Value> {
+        let key = short(id).to_string();
+        if let Some(v) = self.json.get(&key) {
+            return v.clone();
+        }
+        let v = self
+            .zip
+            .read(&format!("assets/minecraft/models/{key}.json"))
+            .and_then(|d| serde_json::from_slice::<Value>(&d).ok());
+        self.json.insert(key, v.clone());
+        v
+    }
+
+    /// A model with its parents folded in and its textures turned into
+    /// atlas slots. `None` for models with no boxes (chests, signs, air).
+    fn model(&mut self, id: &str) -> Option<(Arc<Vec<Element>>, Alpha)> {
+        let key = short(id).to_string();
+        if let Some(m) = self.models.get(&key) {
+            return m.clone();
+        }
+        let made = self.make_model(&key);
+        self.models.insert(key, made.clone());
+        made
+    }
+
+    fn make_model(&mut self, id: &str) -> Option<(Arc<Vec<Element>>, Alpha)> {
+        // Child first, then each parent.
+        let mut chain = Vec::new();
+        let mut next = Some(id.to_string());
+        while let Some(name) = next.take() {
+            if chain.len() > 16 || name.starts_with("builtin/") {
+                break;
+            }
+            let Some(v) = self.model_json(&name) else { break };
+            next = v.get("parent").and_then(|p| p.as_str()).map(|p| short(p).to_string());
+            chain.push(v);
+        }
+        let mut textures: HashMap<String, String> = HashMap::new();
+        for v in chain.iter().rev() {
+            if let Some(Value::Object(t)) = v.get("textures") {
+                for (k, val) in t {
+                    if let Some(s) = val.as_str() {
+                        textures.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+        }
+        let resolve = |name: &str| -> Option<String> {
+            let mut cur = name.to_string();
+            for _ in 0..10 {
+                match cur.strip_prefix('#') {
+                    Some(r) => cur = textures.get(r)?.clone(),
+                    None => return Some(cur),
+                }
+            }
+            None
+        };
+        let elements = chain.iter().find_map(|v| v.get("elements").and_then(|e| e.as_array()).cloned())?;
+        let mut out = Vec::new();
+        let mut alpha = Alpha::Opaque;
+        for e in &elements {
+            let (Some(from), Some(to)) = (f3(e.get("from")), f3(e.get("to"))) else { continue };
+            let rotation = e.get("rotation").and_then(|r| {
+                let axis = match r.get("axis")?.as_str()? {
+                    "x" => 0,
+                    "y" => 1,
+                    _ => 2,
+                };
+                Some(ElementRotation {
+                    origin: f3(r.get("origin")).unwrap_or([8.0; 3]),
+                    axis,
+                    angle: r.get("angle").and_then(|a| a.as_f64()).unwrap_or(0.0) as f32,
+                })
+            });
+            let mut faces: [Option<FaceDef>; 6] = Default::default();
+            if let Some(Value::Object(fs)) = e.get("faces") {
+                for (name, f) in fs {
+                    let Some(dir) = Dir::from_name(name.as_str()) else { continue };
+                    let tex = f.get("texture").and_then(|t| t.as_str()).and_then(|t| resolve(t));
+                    let slot = match tex {
+                        Some(t) => self.slot(&t),
+                        None => 1,
+                    };
+                    alpha = match (alpha, self.tile_alpha[slot as usize]) {
+                        (Alpha::Translucent, _) | (_, Alpha::Translucent) => Alpha::Translucent,
+                        (Alpha::Cutout, _) | (_, Alpha::Cutout) => Alpha::Cutout,
+                        _ => Alpha::Opaque,
+                    };
+                    let uv = f.get("uv").and_then(|u| u.as_array()).and_then(|a| {
+                        Some([
+                            a.first()?.as_f64()? as f32,
+                            a.get(1)?.as_f64()? as f32,
+                            a.get(2)?.as_f64()? as f32,
+                            a.get(3)?.as_f64()? as f32,
+                        ])
+                    });
+                    faces[dir as usize] = Some(FaceDef {
+                        uv,
+                        texture: slot,
+                        cull: f.get("cullface").and_then(|c| c.as_str()).and_then(Dir::from_name),
+                        rotation: f.get("rotation").and_then(|r| r.as_u64()).unwrap_or(0) as u16 % 360,
+                        tint: f.get("tintindex").is_some(),
+                    });
+                }
+            }
+            out.push(Element {
+                from,
+                to,
+                rotation,
+                faces,
+                shade: e.get("shade").and_then(|s| s.as_bool()).unwrap_or(true),
+            });
+        }
+        if out.is_empty() {
+            return None;
+        }
+        Some((Arc::new(out), alpha))
+    }
+
+    fn placed(&mut self, apply: &Value) -> Option<(Placed, Alpha, String)> {
+        // A list means "pick one at random": take the first.
+        let apply = match apply {
+            Value::Array(a) => a.first()?,
+            v => v,
+        };
+        let name = apply.get("model")?.as_str()?;
+        let x = apply.get("x").and_then(|v| v.as_u64()).unwrap_or(0) as u16 % 360;
+        let y = apply.get("y").and_then(|v| v.as_u64()).unwrap_or(0) as u16 % 360;
+        let (elements, alpha) = self.model(name)?;
+        Some((Placed { elements, x, y }, alpha, format!("{}|{x}|{y}", short(name))))
+    }
+}
+
+fn when_matches(cond: &Value, props: &[(&str, &str)]) -> bool {
+    if let Some(Value::Array(any)) = cond.get("OR") {
+        return any.iter().any(|c| when_matches(c, props));
+    }
+    if let Some(Value::Array(all)) = cond.get("AND") {
+        return all.iter().all(|c| when_matches(c, props));
+    }
+    let Value::Object(map) = cond else { return true };
+    map.iter().all(|(k, want)| {
+        let have = props.iter().find(|(n, _)| n == k).map(|(_, v)| *v);
+        let want = value_str(want);
+        match have {
+            Some(have) => match want.strip_prefix('!') {
+                Some(not) => not.split('|').all(|w| w != have),
+                None => want.split('|').any(|w| w == have),
+            },
+            None => false,
+        }
+    })
+}
+
+fn variant_matches(key: &str, props: &[(&str, &str)]) -> bool {
+    key.split(',').filter(|p| !p.is_empty()).all(|pair| match pair.split_once('=') {
+        Some((k, v)) => props.iter().any(|(n, have)| *n == k && *have == v),
+        None => false,
+    })
+}
+
+/// Every block state's model, and the texture atlas.
+pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas), String> {
+    if !zip.has("assets/minecraft/blockstates/stone.json") {
+        return Err("The game files have no block models".into());
+    }
+    let mut b = Builder::new(zip);
+    let n = STATE_COUNT as usize;
+    let empty: Arc<Vec<Quad>> = Arc::new(Vec::new());
+    let mut placed_per_state: Vec<(Vec<Placed>, Alpha, String)> = Vec::with_capacity(n);
+    for (i, block) in BLOCKS.iter().enumerate() {
+        let first = block.first as usize;
+        let end = BLOCKS.get(i + 1).map(|n| n.first as usize).unwrap_or(n);
+        let file = zip
+            .read(&format!("assets/minecraft/blockstates/{}.json", block.name))
+            .and_then(|d| serde_json::from_slice::<Value>(&d).ok());
+        for state in first..end {
+            let props = state_props(state as u32);
+            let mut list = Vec::new();
+            let mut alpha = Alpha::Opaque;
+            let mut key = String::new();
+            let mut add = |b: &mut Builder, apply: &Value| {
+                if let Some((p, a, k)) = b.placed(apply) {
+                    if a != Alpha::Opaque && alpha != Alpha::Translucent {
+                        alpha = a;
+                    }
+                    key.push_str(&k);
+                    key.push(';');
+                    list.push(p);
+                }
+            };
+            if let Some(file) = &file {
+                if let Some(Value::Object(vars)) = file.get("variants") {
+                    if let Some((_, apply)) = vars.iter().find(|(k, _)| variant_matches(k, &props)) {
+                        add(&mut b, apply);
+                    }
+                } else if let Some(Value::Array(parts)) = file.get("multipart") {
+                    for part in parts {
+                        let ok = part.get("when").map(|w| when_matches(w, &props)).unwrap_or(true);
+                        if ok {
+                            if let Some(apply) = part.get("apply") {
+                                add(&mut b, apply);
+                            }
+                        }
+                    }
+                }
+            }
+            placed_per_state.push((list, alpha, key));
+        }
+    }
+    let water = b.slot("block/water_still");
+    let lava = b.slot("block/lava_still");
+    let rows = (b.tiles.len() as u32).div_ceil(ATLAS_COLUMNS).max(1);
+    b.atlas.height = rows * 16;
+    let atlas = b.atlas;
+
+    let mut cache: HashMap<String, Arc<Vec<Quad>>> = HashMap::new();
+    let mut quads = Vec::with_capacity(n);
+    let mut full_opaque = Vec::with_capacity(n);
+    let mut translucent = Vec::with_capacity(n);
+    for (list, alpha, key) in &placed_per_state {
+        if list.is_empty() {
+            quads.push(empty.clone());
+        } else {
+            let q = cache.entry(key.clone()).or_insert_with(|| Arc::new(model::bake(list, &atlas))).clone();
+            quads.push(q);
+        }
+        full_opaque.push(*alpha == Alpha::Opaque && model::is_full_cube(list));
+        translucent.push(*alpha == Alpha::Translucent);
+    }
+
+    let (w, h) = (atlas.width as usize, atlas.height as usize);
+    let mut pixels = vec![0u8; w * h * 4];
+    for (slot, tile) in b.tiles.iter().enumerate() {
+        let (col, row) = (slot % ATLAS_COLUMNS as usize, slot / ATLAS_COLUMNS as usize);
+        for y in 0..16 {
+            let dst = ((row * 16 + y) * w + col * 16) * 4;
+            pixels[dst..dst + 64].copy_from_slice(&tile[y * 64..y * 64 + 64]);
+        }
+    }
+    Ok((
+        ModelSet { atlas, quads, full_opaque, translucent, water, lava },
+        Atlas { width: atlas.width, height: atlas.height, pixels },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn png(w: u32, h: u32, ctype: u8, rows: &[Vec<u8>]) -> Vec<u8> {
+        fn chunk(out: &mut Vec<u8>, kind: &[u8], body: &[u8]) {
+            out.extend((body.len() as u32).to_be_bytes());
+            out.extend(kind);
+            out.extend(body);
+            out.extend([0, 0, 0, 0]); // CRC isn't checked
+        }
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut hdr = Vec::new();
+        hdr.extend(w.to_be_bytes());
+        hdr.extend(h.to_be_bytes());
+        hdr.extend([8, ctype, 0, 0, 0]);
+        chunk(&mut out, b"IHDR", &hdr);
+        let mut raw = Vec::new();
+        for r in rows {
+            raw.extend(r);
+        }
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&raw).unwrap();
+        chunk(&mut out, b"IDAT", &z.finish().unwrap());
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn png_filters_decode() {
+        // 2×2 RGBA: row 0 unfiltered, row 1 "up" filtered (adds row 0).
+        let rows = vec![vec![0, 10, 20, 30, 255, 40, 50, 60, 128], vec![2, 1, 1, 1, 0, 2, 2, 2, 0]];
+        let img = decode_png(&png(2, 2, 6, &rows)).unwrap();
+        assert_eq!(&img.rgba[..8], &[10, 20, 30, 255, 40, 50, 60, 128]);
+        assert_eq!(&img.rgba[8..], &[11, 21, 31, 255, 42, 52, 62, 128]);
+        // Grey, "sub" filtered.
+        let img = decode_png(&png(3, 1, 0, &[vec![1, 100, 5, 5]])).unwrap();
+        assert_eq!(img.rgba, vec![100, 100, 100, 255, 105, 105, 105, 255, 110, 110, 110, 255]);
+    }
+
+    fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in files {
+            let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            z.write_all(data).unwrap();
+            let comp = z.finish().unwrap();
+            let local = out.len() as u32;
+            out.extend(0x0403_4b50u32.to_le_bytes());
+            out.extend([20, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            out.extend((comp.len() as u32).to_le_bytes());
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend((name.len() as u16).to_le_bytes());
+            out.extend([0, 0]);
+            out.extend(name.as_bytes());
+            out.extend(&comp);
+            central.extend(0x0201_4b50u32.to_le_bytes());
+            central.extend([20, 0, 20, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend((comp.len() as u32).to_le_bytes());
+            central.extend((data.len() as u32).to_le_bytes());
+            central.extend((name.len() as u16).to_le_bytes());
+            central.extend([0; 12]);
+            central.extend(local.to_le_bytes());
+            central.extend(name.as_bytes());
+        }
+        let cd = out.len() as u32;
+        out.extend(&central);
+        out.extend(0x0605_4b50u32.to_le_bytes());
+        out.extend([0, 0, 0, 0]);
+        out.extend((files.len() as u16).to_le_bytes());
+        out.extend((files.len() as u16).to_le_bytes());
+        out.extend((central.len() as u32).to_le_bytes());
+        out.extend(cd.to_le_bytes());
+        out.extend([0, 0]);
+        out
+    }
+
+    #[test]
+    fn reads_a_jar_and_bakes_stone() {
+        let tile_row = |c: u8| {
+            let mut r = vec![0u8];
+            for _ in 0..16 {
+                r.extend([c, c, c, 255]);
+            }
+            r
+        };
+        let stone_png = png(16, 16, 6, &vec![tile_row(120); 16]);
+        let cube_all = br##"{"parent":"block/cube","textures":{"particle":"#all","down":"#all","up":"#all","north":"#all","east":"#all","south":"#all","west":"#all"}}"##;
+        let cube = br##"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+            "down":{"texture":"#down","cullface":"down"},"up":{"texture":"#up","cullface":"up"},
+            "north":{"texture":"#north","cullface":"north"},"south":{"texture":"#south","cullface":"south"},
+            "west":{"texture":"#west","cullface":"west"},"east":{"texture":"#east","cullface":"east"}}}]}"##;
+        let jar = zip(&[
+            ("assets/minecraft/blockstates/stone.json", br#"{"variants":{"":{"model":"minecraft:block/stone"}}}"#),
+            ("assets/minecraft/models/block/stone.json", br#"{"parent":"minecraft:block/cube_all","textures":{"all":"minecraft:block/stone"}}"#),
+            ("assets/minecraft/models/block/cube_all.json", cube_all),
+            ("assets/minecraft/models/block/cube.json", cube),
+            ("assets/minecraft/textures/block/stone.png", &stone_png),
+            ("data/ignored.txt", b"x"),
+        ]);
+        let z = Zip::parse(&jar).unwrap();
+        assert!(!z.has("data/ignored.txt"));
+        let (set, atlas) = build(&z).unwrap();
+        assert_eq!(set.quads(1).len(), 6);
+        assert!(set.is_full_opaque(1));
+        assert!(!set.is_full_opaque(0));
+        // Stone is slot 2 (after white and "missing"): its first pixel.
+        let i = (2 * 16) * 4;
+        assert_eq!(&atlas.pixels[i..i + 4], &[120, 120, 120, 255]);
+        assert_eq!(atlas.width, 1024);
+    }
+
+    #[test]
+    fn multipart_and_variant_matching() {
+        let props = [("facing", "north"), ("half", "top"), ("waterlogged", "false")];
+        assert!(variant_matches("facing=north,half=top", &props));
+        assert!(!variant_matches("facing=east", &props));
+        assert!(variant_matches("", &props));
+        let cond: Value = serde_json::from_str(r#"{"OR":[{"facing":"east|west"},{"half":"top"}]}"#).unwrap();
+        assert!(when_matches(&cond, &props));
+        let cond: Value = serde_json::from_str(r#"{"facing":"south","waterlogged":false}"#).unwrap();
+        assert!(!when_matches(&cond, &props));
+    }
+}

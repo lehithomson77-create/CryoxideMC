@@ -10,8 +10,21 @@ use std::time::{Duration, Instant};
 use crate::conn::Writer;
 use crate::proto::packets as p;
 use crate::world::chunk::{Section, World};
+use crate::world::interact::{break_ticks, look_vector, raycast, Hit};
 use crate::world::mesh::{build_section, MeshData};
+use crate::world::model::ModelSet;
 use crate::world::player::{Input, Player};
+
+/// How far the player can reach, in blocks.
+pub const REACH: f64 = 4.5;
+
+/// A block being broken: where, how far along (ticks), how many it needs.
+#[derive(Clone, Copy, Debug)]
+struct Breaking {
+    hit: Hit,
+    ticks: u32,
+    needed: u32,
+}
 
 pub enum MeshOut {
     /// A section's new mesh (empty means remove it). `x`, `y`, `z` are the
@@ -30,6 +43,16 @@ pub struct Game {
     pub running: AtomicBool,
     pub last_tick: Mutex<Instant>,
     writer: Arc<Mutex<Writer>>,
+    /// 0 survival, 1 creative, 2 adventure, 3 spectator.
+    mode: Mutex<u8>,
+    /// Counts block actions so the server can confirm them.
+    sequence: Mutex<i32>,
+    /// Held down: keep breaking whatever is under the crosshair.
+    break_held: AtomicBool,
+    breaking: Mutex<Option<Breaking>>,
+    /// Creative breaks one block per press, then waits a moment.
+    break_cooldown: Mutex<u32>,
+    models: Mutex<Option<Arc<ModelSet>>>,
 }
 
 impl Game {
@@ -43,7 +66,183 @@ impl Game {
             running: AtomicBool::new(true),
             last_tick: Mutex::new(Instant::now()),
             writer,
+            mode: Mutex::new(0),
+            sequence: Mutex::new(0),
+            break_held: AtomicBool::new(false),
+            breaking: Mutex::new(None),
+            break_cooldown: Mutex::new(0),
+            models: Mutex::new(crate::assets::current_models()),
         })
+    }
+
+    pub fn set_mode(&self, mode: u8) {
+        if let Ok(mut m) = self.mode.lock() {
+            *m = mode;
+        }
+    }
+
+    pub fn mode(&self) -> u8 {
+        self.mode.lock().map(|m| *m).unwrap_or(0)
+    }
+
+    /// The game's textures and models are ready: redraw everything with them.
+    pub fn set_models(&self, models: Option<Arc<ModelSet>>) {
+        if let Ok(mut m) = self.models.lock() {
+            *m = models;
+        }
+        let keys: Vec<(i32, i32, usize)> = {
+            let Ok(w) = self.world.lock() else { return };
+            let n = w.section_count();
+            w.chunks.keys().map(|&(x, z)| (x, z, n)).collect()
+        };
+        for (x, z, n) in keys {
+            for sy in 0..n {
+                self.mark(x, sy, z);
+            }
+        }
+    }
+
+    fn next_sequence(&self) -> i32 {
+        let Ok(mut s) = self.sequence.lock() else { return 0 };
+        *s = s.wrapping_add(1).max(1);
+        *s
+    }
+
+    /// The block under the crosshair right now.
+    pub fn target(&self) -> Option<Hit> {
+        let (eye, dir) = {
+            let pl = self.player.lock().ok()?;
+            if !pl.placed {
+                return None;
+            }
+            (pl.eye_position(1.0), look_vector(pl.yaw, pl.pitch))
+        };
+        let w = self.world.lock().ok()?;
+        raycast(&w, eye, dir, REACH)
+    }
+
+    /// Breaking: `true` while the finger is held down, `false` when lifted.
+    pub fn hold_break(&self, held: bool) {
+        self.break_held.store(held, Ordering::SeqCst);
+        if !held {
+            if let Ok(mut c) = self.break_cooldown.lock() {
+                *c = 0;
+            }
+            if let Some(b) = self.breaking.lock().ok().and_then(|mut b| b.take()) {
+                let seq = self.next_sequence();
+                self.send(&p::player_action(1, b.hit.x, b.hit.y, b.hit.z, b.hit.face as u8, seq));
+            }
+        }
+    }
+
+    /// How far the current break is (0..1), or -1 when not breaking.
+    pub fn break_progress(&self) -> f32 {
+        match self.breaking.lock().ok().and_then(|b| *b) {
+            Some(b) if b.needed > 0 => (b.ticks as f32 / b.needed as f32).min(1.0),
+            _ => -1.0,
+        }
+    }
+
+    /// A tap: use what's in the hand on the block under the crosshair (the
+    /// server places the block, opens a door, and so on, and tells us).
+    pub fn use_on_target(&self) {
+        if self.mode() == 3 {
+            return;
+        }
+        let Some(hit) = self.target() else {
+            self.send(&p::punch());
+            return;
+        };
+        let cursor = [
+            (hit.point[0] - hit.x as f64).clamp(0.0, 1.0) as f32,
+            (hit.point[1] - hit.y as f64).clamp(0.0, 1.0) as f32,
+            (hit.point[2] - hit.z as f64).clamp(0.0, 1.0) as f32,
+        ];
+        let seq = self.next_sequence();
+        self.send(&p::use_item_on(hit.x, hit.y, hit.z, hit.face as u8, cursor, seq));
+        self.send(&p::punch());
+    }
+
+    /// One tick of breaking.
+    fn tick_breaking(&self, on_ground: bool) {
+        if !self.break_held.load(Ordering::SeqCst) {
+            return;
+        }
+        let mode = self.mode();
+        if mode == 2 || mode == 3 {
+            return;
+        }
+        if let Ok(mut c) = self.break_cooldown.lock() {
+            if *c > 0 {
+                *c -= 1;
+                return;
+            }
+        }
+        let target = self.target();
+        let mut current = self.breaking.lock().map(|b| *b).unwrap_or(None);
+        // Looking at another block now: give up the old one.
+        if let Some(b) = current {
+            let same = target.map(|t| (t.x, t.y, t.z) == (b.hit.x, b.hit.y, b.hit.z)).unwrap_or(false);
+            if !same {
+                let seq = self.next_sequence();
+                self.send(&p::player_action(1, b.hit.x, b.hit.y, b.hit.z, b.hit.face as u8, seq));
+                current = None;
+            }
+        }
+        let Some(hit) = target else {
+            self.store_breaking(None);
+            return;
+        };
+        let state = self.world.lock().ok().and_then(|w| w.block(hit.x, hit.y, hit.z)).unwrap_or(0);
+        if current.is_none() {
+            self.send(&p::punch());
+            let seq = self.next_sequence();
+            self.send(&p::player_action(0, hit.x, hit.y, hit.z, hit.face as u8, seq));
+            let needed = if mode == 1 { Some(0) } else { break_ticks(state, on_ground) };
+            match needed {
+                None => {
+                    self.store_breaking(Some(Breaking { hit, ticks: 0, needed: u32::MAX }));
+                    return;
+                }
+                Some(0) => {
+                    // Instant: the start packet was enough.
+                    self.set_block(hit.x, hit.y, hit.z, 0);
+                    self.store_breaking(None);
+                    if let Ok(mut c) = self.break_cooldown.lock() {
+                        *c = 5;
+                    }
+                    return;
+                }
+                Some(n) => current = Some(Breaking { hit, ticks: 0, needed: n }),
+            }
+        }
+        let Some(mut b) = current else { return };
+        if b.needed == u32::MAX {
+            self.store_breaking(Some(b));
+            return;
+        }
+        b.ticks += 1;
+        if b.ticks >= b.needed {
+            let seq = self.next_sequence();
+            self.send(&p::player_action(2, b.hit.x, b.hit.y, b.hit.z, b.hit.face as u8, seq));
+            self.set_block(b.hit.x, b.hit.y, b.hit.z, 0);
+            self.store_breaking(None);
+            if let Ok(mut c) = self.break_cooldown.lock() {
+                *c = 5;
+            }
+            self.send(&p::punch());
+        } else {
+            if b.ticks % 5 == 0 {
+                self.send(&p::punch());
+            }
+            self.store_breaking(Some(b));
+        }
+    }
+
+    fn store_breaking(&self, b: Option<Breaking>) {
+        if let Ok(mut slot) = self.breaking.lock() {
+            *slot = b;
+        }
     }
 
     pub fn send(&self, packet: &[u8]) {
@@ -196,6 +395,9 @@ impl Game {
             if let Ok(mut t) = self.last_tick.lock() {
                 *t = Instant::now();
             }
+            if let Some(s) = &state {
+                self.tick_breaking(s.5);
+            }
             if let Some((x, y, z, yaw, pitch, ground, wall, sprinting)) = state {
                 let bits = [
                     input.forward > 0.3,
@@ -248,6 +450,7 @@ impl Game {
                 thread::sleep(Duration::from_millis(8));
                 continue;
             }
+            let models = self.models.lock().ok().and_then(|m| m.clone());
             for (cx, sy, cz) in batch {
                 let out = {
                     let Ok(w) = self.world.lock() else { return };
@@ -258,7 +461,7 @@ impl Game {
                         x: cx * 16,
                         y: w.min_y + sy as i32 * 16,
                         z: cz * 16,
-                        data: build_section(&w, cx, sy, cz),
+                        data: build_section(&w, cx, sy, cz, models.as_deref()),
                     }
                 };
                 if let Ok(mut m) = self.meshes.lock() {

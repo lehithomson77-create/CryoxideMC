@@ -2,8 +2,10 @@ import MetalKit
 import simd
 
 /// Draws the world: one vertex and index buffer per 16×16×16 section, with
-/// opaque blocks first, then water and glass blended on top, and fog at the
-/// edge of the loaded area.
+/// solid and cut-out blocks first, then water and glass blended on top, fog
+/// at the edge of the loaded area, and an outline on the aimed-at block.
+/// Textures come from the engine's atlas (the game's own, once downloaded;
+/// plain white until then, so blocks show their flat colours).
 final class Renderer: NSObject, MTKViewDelegate {
     private struct Uniforms {
         var viewProj: simd_float4x4
@@ -28,6 +30,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var sections: [SIMD3<Int32>: SectionMesh] = [:]
     private var aspect: Float = 1
     private var reportedReady = false
+    private var atlas: MTLTexture
+    private var atlasVersion: UInt64 = 0
+
+    /// Bytes per vertex: must match oxide-core's world::mesh::Vertex.
+    static let vertexSize = 20
 
     static let sky = SIMD4<Float>(0.53, 0.74, 0.95, 1)
     static let renderDistance: Double = 8 * 16
@@ -50,6 +57,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
         desc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         guard let opaque = try? device.makeRenderPipelineState(descriptor: desc) else { return nil }
+        desc.fragmentFunction = library.makeFunction(name: "chunk_fragment_blend")
         let blend = desc.colorAttachments[0]!
         blend.isBlendingEnabled = true
         blend.rgbBlendOperation = .add
@@ -63,16 +71,62 @@ final class Renderer: NSObject, MTKViewDelegate {
         blendPipeline = blended
 
         let dw = MTLDepthStencilDescriptor()
-        dw.depthCompareFunction = .less
+        // Less-or-equal: a grass block's tinted side overlay sits exactly on
+        // its dirt side and must win.
+        dw.depthCompareFunction = .lessEqual
         dw.isDepthWriteEnabled = true
         let dr = MTLDepthStencilDescriptor()
-        dr.depthCompareFunction = .less
+        dr.depthCompareFunction = .lessEqual
         dr.isDepthWriteEnabled = false
         guard let w = device.makeDepthStencilState(descriptor: dw),
               let r = device.makeDepthStencilState(descriptor: dr) else { return nil }
         depthWrite = w
         depthRead = r
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 16, height: 16, mipmapped: false)
+        guard let white = device.makeTexture(descriptor: td) else { return nil }
+        let bytes = [UInt8](repeating: 255, count: 16 * 16 * 4)
+        white.replace(region: MTLRegionMake2D(0, 0, 16, 16), mipmapLevel: 0, withBytes: bytes, bytesPerRow: 64)
+        atlas = white
         super.init()
+    }
+
+    /// Picks up the engine's atlas when it arrives or changes.
+    private func pullAtlas() {
+        var w: UInt32 = 0, h: UInt32 = 0
+        var px: UnsafePointer<UInt8>? = nil
+        let version = oxide_atlas(atlasVersion, &w, &h, &px)
+        guard version != 0, version != atlasVersion, let px, w > 0, h > 0 else { return }
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: Int(w), height: Int(h), mipmapped: false)
+        guard let tex = device.makeTexture(descriptor: td) else { return }
+        tex.replace(region: MTLRegionMake2D(0, 0, Int(w), Int(h)), mipmapLevel: 0, withBytes: px, bytesPerRow: Int(w) * 4)
+        atlas = tex
+        atlasVersion = version
+    }
+
+    /// The 12 edges of the aimed-at block, slightly enlarged, as line vertices.
+    private func outline(camera: SIMD3<Double>) -> [UInt8]? {
+        var pos = [Int32](repeating: 0, count: 3)
+        guard oxide_target(&pos) == 1 else { return nil }
+        let e = 0.002
+        let lo = SIMD3<Double>(Double(pos[0]) - e, Double(pos[1]) - e, Double(pos[2]) - e) - camera
+        let hi = lo + SIMD3<Double>(repeating: 1 + 2 * e)
+        let c = [SIMD3(lo.x, lo.y, lo.z), SIMD3(hi.x, lo.y, lo.z), SIMD3(hi.x, lo.y, hi.z), SIMD3(lo.x, lo.y, hi.z),
+                 SIMD3(lo.x, hi.y, lo.z), SIMD3(hi.x, hi.y, lo.z), SIMD3(hi.x, hi.y, hi.z), SIMD3(lo.x, hi.y, hi.z)]
+        let edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
+        var out: [UInt8] = []
+        out.reserveCapacity(edges.count * 2 * Self.vertexSize)
+        func push(_ p: SIMD3<Double>) {
+            for v in [Float(p.x), Float(p.y), Float(p.z)] {
+                withUnsafeBytes(of: v.bitPattern.littleEndian) { out.append(contentsOf: $0) }
+            }
+            out.append(contentsOf: [1, 0, 1, 0])        // uv inside the white slot
+            out.append(contentsOf: [0, 0, 0, 150])      // translucent black
+        }
+        for (a, b) in edges {
+            push(c[a])
+            push(c[b])
+        }
+        return out
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -94,7 +148,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let key = SIMD3<Int32>(mesh.x, mesh.y, mesh.z)
             guard mesh.index_count > 0, mesh.vertex_count > 0,
                   let vptr = mesh.vertices, let iptr = mesh.indices,
-                  let vb = device.makeBuffer(bytes: vptr, length: Int(mesh.vertex_count) * 16, options: .storageModeShared),
+                  let vb = device.makeBuffer(bytes: vptr, length: Int(mesh.vertex_count) * Self.vertexSize, options: .storageModeShared),
                   let ib = device.makeBuffer(bytes: iptr, length: Int(mesh.index_count) * 4, options: .storageModeShared) else {
                 sections[key] = nil
                 continue
@@ -107,6 +161,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
+        pullAtlas()
         pullMeshes(limit: 48)
         var matrix = [Float](repeating: 0, count: 16)
         var eye = [Double](repeating: 0, count: 3)
@@ -143,6 +198,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setCullMode(.none)
             enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
+            enc.setFragmentTexture(atlas, index: 0)
 
             enc.setRenderPipelineState(opaquePipeline)
             enc.setDepthStencilState(depthWrite)
@@ -162,6 +218,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setVertexBytes(&offset, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
                 enc.drawIndexedPrimitives(type: .triangle, indexCount: s.totalCount - s.opaqueCount, indexType: .uint32,
                                           indexBuffer: s.indices, indexBufferOffset: s.opaqueCount * 4)
+            }
+
+            if let lines = outline(camera: camera), let lb = device.makeBuffer(bytes: lines, length: lines.count, options: .storageModeShared) {
+                var zero = SIMD4<Float>(0, 0, 0, 0)
+                enc.setVertexBuffer(lb, offset: 0, index: 0)
+                enc.setVertexBytes(&zero, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
+                enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: lines.count / Self.vertexSize)
             }
         }
         enc.endEncoding()

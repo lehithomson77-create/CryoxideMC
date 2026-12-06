@@ -25,11 +25,15 @@ pub enum Kind {
 pub struct Block {
     pub name: &'static str,
     pub first: u32,
-    /// How many values each property has, in the game's order.
-    pub props: &'static [u8],
+    /// Each property's name and values, in the game's order.
+    pub props: &'static [(&'static str, &'static [&'static str])],
     pub kind: Kind,
     pub top: [u8; 3],
     pub side: [u8; 3],
+    /// Seconds-ish of breaking time (the game's destroy time); -1 can't break.
+    pub hardness: f32,
+    /// Needs the right tool to drop anything (breaks slower by hand).
+    pub needs_tool: bool,
 }
 
 /// A block state's shape, after looking at its properties.
@@ -85,14 +89,25 @@ pub fn block_of(state: u32) -> &'static Block {
 /// changes fastest).
 pub fn prop_value(state: u32, block: &Block, prop: usize) -> usize {
     let mut offset = state.saturating_sub(block.first) as usize;
-    for (i, &count) in block.props.iter().enumerate().rev() {
-        let count = count.max(1) as usize;
+    for (i, (_, values)) in block.props.iter().enumerate().rev() {
+        let count = values.len().max(1);
         if i == prop {
             return offset % count;
         }
         offset /= count;
     }
     0
+}
+
+/// Every property of a state as (name, value).
+pub fn state_props(state: u32) -> Vec<(&'static str, &'static str)> {
+    let b = block_of(state);
+    (0..b.props.len())
+        .map(|i| {
+            let (name, values) = b.props[i];
+            (name, values.get(prop_value(state, b, i)).copied().unwrap_or(""))
+        })
+        .collect()
 }
 
 fn shape_for(state: u32) -> Shape {
@@ -175,6 +190,14 @@ mod tests {
         assert_eq!(shape((f + 2) as u16), Shape::SlabBottom);
         assert_eq!(shape((f + 3) as u16), Shape::SlabBottom);
         assert_eq!(shape((f + 4) as u16), Shape::Cube);
+    }
+
+    #[test]
+    fn props_by_name() {
+        let f = first("oak_slab");
+        assert_eq!(state_props(f + 3), vec![("type", "bottom"), ("waterlogged", "false")]);
+        assert_eq!(state_props(9), vec![("snowy", "false")]);
+        assert!(block_of(1).hardness > 1.0 && block_of(1).needs_tool);
     }
 
     #[test]

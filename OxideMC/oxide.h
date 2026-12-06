@@ -37,6 +37,17 @@ void oxide_look(float dyaw, float dpitch);
 /// Selects a hotbar slot, 0..8.
 void oxide_select_slot(int32_t slot);
 
+/// The block texture atlas (RGBA), if it changed since version `known`.
+/// Returns the current version (0: none yet); fills the out values only when
+/// it is newer than `known`. The pixels stay valid until the next call.
+uint64_t oxide_atlas(uint64_t known, uint32_t *width, uint32_t *height, const uint8_t **pixels);
+/// 1: finger down to break (hold), 2: finger lifted, 3: tap to use/place.
+void oxide_action(int32_t kind);
+/// Progress of the block being broken, 0..1, or -1 when not breaking.
+float oxide_break_progress(void);
+/// 1 when the crosshair is on a block, whose x, y, z go into pos[3].
+int32_t oxide_target(int32_t *pos);
+
 /// Runs a JSON command, e.g. {"cmd":"chat","text":"hi"}.
 void oxide_send(const char *json);
 

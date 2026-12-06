@@ -191,6 +191,43 @@ pub fn client_tick_end() -> Vec<u8> {
     packet(play_sb::CLIENT_TICK_END)
 }
 
+fn block_pos(b: &mut Vec<u8>, x: i32, y: i32, z: i32) {
+    let packed = (i64::from(x) & 0x3FF_FFFF) << 38 | (i64::from(z) & 0x3FF_FFFF) << 12 | (i64::from(y) & 0xFFF);
+    b.extend(packed.to_be_bytes());
+}
+
+/// `player_action`: 0 start breaking, 1 stop, 2 finish; the block; the face
+/// (the game's direction id); a sequence number.
+pub fn player_action(action: i32, x: i32, y: i32, z: i32, face: u8, sequence: i32) -> Vec<u8> {
+    let mut b = packet(play_sb::PLAYER_ACTION);
+    write_varint(&mut b, action);
+    block_pos(&mut b, x, y, z);
+    b.push(face);
+    write_varint(&mut b, sequence);
+    b
+}
+
+/// `use_item_on`: main hand, the block, the face, where on the face (0..1),
+/// not inside the block, not on the world border, and a sequence number.
+pub fn use_item_on(x: i32, y: i32, z: i32, face: u8, cursor: [f32; 3], sequence: i32) -> Vec<u8> {
+    let mut b = packet(play_sb::USE_ITEM_ON);
+    write_varint(&mut b, 0);
+    block_pos(&mut b, x, y, z);
+    write_varint(&mut b, face as i32);
+    for c in cursor {
+        b.extend(c.to_bits().to_be_bytes());
+    }
+    write_bool(&mut b, false);
+    write_bool(&mut b, false);
+    write_varint(&mut b, sequence);
+    b
+}
+
+/// `punch`: swings the arm (no body).
+pub fn punch() -> Vec<u8> {
+    packet(play_sb::PUNCH)
+}
+
 pub fn set_carried_item(slot: i16) -> Vec<u8> {
     let mut b = packet(play_sb::SET_CARRIED_ITEM);
     b.extend(slot.to_be_bytes());
@@ -221,16 +258,19 @@ pub fn read_teleport(r: &mut Reader) -> WireResult<Teleport> {
     Ok(Teleport { id, pos, delta, yaw, pitch, relative })
 }
 
-/// The dimension part of `login` and `respawn`: its `dimension_type`
-/// registry index and its name.
-fn read_spawn_dimension(r: &mut Reader) -> WireResult<(i32, String)> {
+/// The start of `login`'s and `respawn`'s spawn info: the dimension's
+/// `dimension_type` registry index and name, then (after the seed) the game
+/// mode: 0 survival, 1 creative, 2 adventure, 3 spectator.
+fn read_spawn_dimension(r: &mut Reader) -> WireResult<(i32, String, u8)> {
     let kind = r.varint()?;
     let name = r.string(32767)?;
-    Ok((kind, name))
+    let _seed = r.i64()?;
+    let mode = r.varint()?.clamp(0, 3) as u8;
+    Ok((kind, name, mode))
 }
 
-/// The dimension from a play `login` packet.
-pub fn read_login_dimension(r: &mut Reader) -> WireResult<(i32, String)> {
+/// The dimension and game mode from a play `login` packet.
+pub fn read_login_dimension(r: &mut Reader) -> WireResult<(i32, String, u8)> {
     let _player_id = r.i32()?;
     let _hardcore = r.bool()?;
     let levels = r.varint()?;
@@ -249,8 +289,8 @@ pub fn read_login_dimension(r: &mut Reader) -> WireResult<(i32, String)> {
     read_spawn_dimension(r)
 }
 
-/// The dimension from a `respawn` packet.
-pub fn read_respawn_dimension(r: &mut Reader) -> WireResult<(i32, String)> {
+/// The dimension and game mode from a `respawn` packet.
+pub fn read_respawn_dimension(r: &mut Reader) -> WireResult<(i32, String, u8)> {
     read_spawn_dimension(r)
 }
 
@@ -549,6 +589,21 @@ mod tests {
     }
 
     #[test]
+    fn action_packets() {
+        let p = player_action(0, 1, 64, -1, 1, 7);
+        let mut r = Reader::new(&p);
+        assert_eq!(r.varint().unwrap(), 0x29);
+        assert_eq!(r.varint().unwrap(), 0);
+        let packed = r.i64().unwrap();
+        assert_eq!((packed >> 38, packed << 52 >> 52, packed << 26 >> 38), (1, 64, -1));
+        assert_eq!(r.u8().unwrap(), 1);
+        assert_eq!(r.varint().unwrap(), 7);
+        let p = use_item_on(0, 63, 0, 1, [0.5, 1.0, 0.5], 8);
+        assert_eq!(p.len(), 1 + 1 + 8 + 1 + 12 + 2 + 1);
+        assert_eq!(punch(), vec![0x2e]);
+    }
+
+    #[test]
     fn login_dimension() {
         let mut b = Vec::new();
         b.extend(7i32.to_be_bytes());
@@ -561,7 +616,9 @@ mod tests {
         b.extend([0, 1, 0]);
         write_varint(&mut b, 2);
         write_string(&mut b, "minecraft:the_nether");
-        assert_eq!(read_login_dimension(&mut Reader::new(&b)).unwrap(), (2, "minecraft:the_nether".to_string()));
+        b.extend(42i64.to_be_bytes());
+        write_varint(&mut b, 1);
+        assert_eq!(read_login_dimension(&mut Reader::new(&b)).unwrap(), (2, "minecraft:the_nether".to_string(), 1));
         assert_eq!(dimension_bounds(None, "minecraft:the_nether"), (0, 256));
         assert_eq!(dimension_bounds(None, "minecraft:overworld"), (-64, 384));
     }

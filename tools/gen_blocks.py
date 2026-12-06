@@ -7,7 +7,9 @@ Input: a block list from the game's data-generator report, reduced to
 {"version", "state_count", "blocks": [{"name", "first_id", "props":
 [[name, [values...]], ...]}]}.
 
-Usage: tools/gen_blocks.py blocks-26.3.json
+Optionally a second file maps block names to {"destroy_time", "requires_correct_tool"}.
+
+Usage: tools/gen_blocks.py blocks-26.3.json [block_behavior.json]
 """
 import json, sys
 
@@ -175,8 +177,13 @@ def colours(name):
     return (150, 150, 150), (150, 150, 150)
 
 
-def main(path):
+def rust_str(v):
+    return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def main(path, behavior_path=None):
     d = json.load(open(path))
+    behavior = json.load(open(behavior_path)) if behavior_path else {}
     blocks = d["blocks"]
     total = d["state_count"]
     lines = [
@@ -197,9 +204,13 @@ def main(path):
         name = b["name"]
         k = kind_names[kind_of(name)]
         top, side = colours(name)
-        props = [len(v) for _, v in b.get("props", [])]
-        lines.append('    Block { name: "%s", first: %d, props: &%s, kind: %s, top: [%d, %d, %d], side: [%d, %d, %d] },'
-                     % (name, b["first_id"], props, k, *top, *side))
+        props = "&[" + ", ".join("(%s, &[%s])" % (rust_str(pn), ", ".join(rust_str(v) for v in vals))
+                                 for pn, vals in b.get("props", [])) + "]"
+        beh = behavior.get(name, {})
+        hardness = float(beh.get("destroy_time", 1.0))
+        tool = "true" if beh.get("requires_correct_tool") else "false"
+        lines.append('    Block { name: "%s", first: %d, props: %s, kind: %s, top: [%d, %d, %d], side: [%d, %d, %d], hardness: %s, needs_tool: %s },'
+                     % (name, b["first_id"], props, k, *top, *side, repr(hardness) if "." in repr(hardness) else repr(hardness) + ".0", tool))
     lines.append("];")
     lines.append("")
     out = "oxide-core/src/world/blocks.rs"
@@ -208,4 +219,4 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)

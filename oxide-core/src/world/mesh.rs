@@ -1,15 +1,53 @@
 //! Turns a 16×16×16 section into triangles: one quad for each block face
 //! that can be seen, coloured per block and shaded per side.
 
-use super::block::{colours, shape, Shape};
+use super::block::{block_index, colours, shape, Shape};
 use super::chunk::{section_index, World};
+use super::model::ModelSet;
 
-/// One vertex: position inside the section (0..16) and RGBA colour.
+/// One vertex: position inside the section (0..16), atlas texture
+/// coordinates (0..65535 across the atlas) and RGBA colour (multiplied
+/// with the texture).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
     pub pos: [f32; 3],
+    pub uv: [u16; 2],
     pub color: [u8; 4],
+}
+
+/// A point inside atlas slot 0, which is always plain white: flat colours.
+const WHITE_UV: [u16; 2] = [1, 1];
+
+/// The colour a block's tinted faces take (grass and leaves are grey in the
+/// game's textures and coloured by biome; these are the plains colours).
+pub fn tint_colour(state: u16) -> [u8; 3] {
+    let name = super::blocks::BLOCKS[block_index(state as u32)].name;
+    match name {
+        "grass_block" | "short_grass" | "tall_grass" | "fern" | "large_fern" | "sugar_cane" | "potted_fern" | "bush" => [145, 189, 89],
+        "spruce_leaves" => [97, 153, 97],
+        "birch_leaves" => [128, 167, 85],
+        "water" | "bubble_column" | "water_cauldron" => [63, 118, 228],
+        "lily_pad" => [32, 128, 48],
+        "redstone_wire" => [180, 20, 10],
+        "attached_melon_stem" | "attached_pumpkin_stem" | "melon_stem" | "pumpkin_stem" => [160, 170, 40],
+        n if n.ends_with("_leaves") && !n.starts_with("cherry") && !n.starts_with("azalea") && !n.starts_with("flowering") && !n.starts_with("pale") => [72, 181, 24],
+        "vine" => [72, 181, 24],
+        _ => [255, 255, 255],
+    }
+}
+
+fn atlas_uv(uv: [f32; 2]) -> [u16; 2] {
+    [(uv[0].clamp(0.0, 1.0) * 65535.0) as u16, (uv[1].clamp(0.0, 1.0) * 65535.0) as u16]
+}
+
+fn scale(c: [u8; 3], k: f32, alpha: u8) -> [u8; 4] {
+    [
+        (c[0] as f32 * k).min(255.0) as u8,
+        (c[1] as f32 * k).min(255.0) as u8,
+        (c[2] as f32 * k).min(255.0) as u8,
+        alpha,
+    ]
 }
 
 #[derive(Default, Debug)]
@@ -108,8 +146,132 @@ fn face_visible(me: Shape, n: Option<Shape>, face: Face, top_open: bool, bottom_
     }
 }
 
-/// Builds the mesh for section `sy` of chunk (`cx`, `cz`).
-pub fn build_section(world: &World, cx: i32, sy: usize, cz: i32) -> MeshData {
+/// Builds the mesh for section `sy` of chunk (`cx`, `cz`): textured from
+/// the game's models when `models` is given, else in flat colours.
+pub fn build_section(world: &World, cx: i32, sy: usize, cz: i32, models: Option<&ModelSet>) -> MeshData {
+    match models {
+        Some(m) => build_textured(world, cx, sy, cz, m),
+        None => build_flat(world, cx, sy, cz),
+    }
+}
+
+fn build_textured(world: &World, cx: i32, sy: usize, cz: i32, models: &ModelSet) -> MeshData {
+    let mut mesh = MeshData::default();
+    let Some(chunk) = world.chunks.get(&(cx, cz)) else {
+        return mesh;
+    };
+    let Some(section) = chunk.sections.get(sy).and_then(|s| s.as_ref()) else {
+        return mesh;
+    };
+    let base_x = cx * 16;
+    let base_z = cz * 16;
+    let base_y = world.min_y + sy as i32 * 16;
+    let state_at = |x: i32, y: i32, z: i32| -> Option<u16> {
+        if (0..16).contains(&x) && (0..16).contains(&y) && (0..16).contains(&z) {
+            Some(section[section_index(x as usize, y as usize, z as usize)])
+        } else {
+            world.block(base_x + x, base_y + y, base_z + z)
+        }
+    };
+    let mut see_through: Vec<u32> = Vec::new();
+
+    for y in 0..16i32 {
+        for z in 0..16i32 {
+            for x in 0..16i32 {
+                let state = section[section_index(x as usize, y as usize, z as usize)];
+                if state == 0 {
+                    continue;
+                }
+                let me = shape(state);
+                if me.is_liquid() {
+                    // Fluids aren't block models: a box, lowered when nothing
+                    // of the same fluid is above.
+                    let above = state_at(x, y + 1, z).map(shape);
+                    let y1 = if above == Some(me) { 1.0 } else { 0.875 };
+                    let slot = if me == Shape::Water { models.water } else { models.lava };
+                    let tint = if me == Shape::Water { tint_colour(state) } else { [255, 255, 255] };
+                    let alpha = if me == Shape::Water { 190 } else { 255 };
+                    for face in FACES {
+                        let (dx, dy, dz) = face.offset();
+                        let n = state_at(x + dx, y + dy, z + dz);
+                        let ns = n.map(shape);
+                        let hidden = match n {
+                            None => true,
+                            Some(ns_state) => models.is_full_opaque(ns_state) || ns == Some(me),
+                        };
+                        if hidden && !(matches!(face, Face::Top) && y1 < 1.0 && ns != Some(me)) {
+                            continue;
+                        }
+                        let color = scale(tint, face.shade(), alpha);
+                        let start = mesh.vertices.len() as u32;
+                        let corners = face.corners(0.0, y1);
+                        let uvs = [[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]];
+                        for (i, c) in corners.iter().enumerate() {
+                            mesh.vertices.push(Vertex {
+                                pos: [x as f32 + c[0], y as f32 + c[1], z as f32 + c[2]],
+                                uv: atlas_uv(models.atlas.uv(slot, uvs[i][0], uvs[i][1])),
+                                color,
+                            });
+                        }
+                        let quad = [start, start + 1, start + 2, start, start + 2, start + 3];
+                        if me == Shape::Water {
+                            see_through.extend_from_slice(&quad);
+                        } else {
+                            mesh.indices.extend_from_slice(&quad);
+                        }
+                    }
+                    continue;
+                }
+                let quads = models.quads(state);
+                if quads.is_empty() {
+                    continue;
+                }
+                let tint = tint_colour(state);
+                let translucent = models.is_translucent(state);
+                let my_block = block_index(state as u32);
+                for q in quads {
+                    if let Some(d) = q.cull {
+                        let (dx, dy, dz) = d.offset();
+                        match state_at(x + dx, y + dy, z + dz) {
+                            None => continue,
+                            Some(n) => {
+                                if models.is_full_opaque(n) {
+                                    continue;
+                                }
+                                // Glass next to the same glass shows no seam.
+                                if n != 0 && block_index(n as u32) == my_block && (translucent || me == Shape::Clear) {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    let base = if q.tint { tint } else { [255, 255, 255] };
+                    let color = scale(base, q.shade, 255);
+                    let start = mesh.vertices.len() as u32;
+                    for i in 0..4 {
+                        let p = q.pos[i];
+                        mesh.vertices.push(Vertex {
+                            pos: [x as f32 + p[0], y as f32 + p[1], z as f32 + p[2]],
+                            uv: atlas_uv(q.uv[i]),
+                            color,
+                        });
+                    }
+                    let quad = [start, start + 1, start + 2, start, start + 2, start + 3];
+                    if translucent {
+                        see_through.extend_from_slice(&quad);
+                    } else {
+                        mesh.indices.extend_from_slice(&quad);
+                    }
+                }
+            }
+        }
+    }
+    mesh.opaque_index_count = mesh.indices.len() as u32;
+    mesh.indices.extend_from_slice(&see_through);
+    mesh
+}
+
+fn build_flat(world: &World, cx: i32, sy: usize, cz: i32) -> MeshData {
     let mut mesh = MeshData::default();
     let Some(chunk) = world.chunks.get(&(cx, cz)) else {
         return mesh;
@@ -175,6 +337,7 @@ pub fn build_section(world: &World, cx: i32, sy: usize, cz: i32) -> MeshData {
                     for c in face.corners(y0, y1) {
                         mesh.vertices.push(Vertex {
                             pos: [x as f32 + c[0], y as f32 + c[1], z as f32 + c[2]],
+                            uv: WHITE_UV,
                             color,
                         });
                     }
@@ -214,7 +377,7 @@ mod tests {
     #[test]
     fn lone_block_has_six_faces() {
         let w = world_with(&[(3, 3, 3, 1)]);
-        let m = build_section(&w, 0, 0, 0);
+        let m = build_section(&w, 0, 0, 0, None);
         assert_eq!(m.vertices.len(), 24);
         assert_eq!(m.indices.len(), 36);
         assert_eq!(m.opaque_index_count, 36);
@@ -223,14 +386,14 @@ mod tests {
     #[test]
     fn touching_blocks_hide_shared_faces() {
         let w = world_with(&[(3, 3, 3, 1), (4, 3, 3, 1)]);
-        let m = build_section(&w, 0, 0, 0);
+        let m = build_section(&w, 0, 0, 0, None);
         assert_eq!(m.vertices.len(), 40); // 12 faces minus the 2 shared
     }
 
     #[test]
     fn faces_across_a_chunk_edge_are_hidden() {
         let w = world_with(&[(15, 3, 3, 1), (16, 3, 3, 1)]);
-        let m = build_section(&w, 0, 0, 0);
+        let m = build_section(&w, 0, 0, 0, None);
         assert_eq!(m.vertices.len(), 20); // 5 faces
     }
 
@@ -239,7 +402,7 @@ mod tests {
         let mut w = World::new(0, 16);
         w.chunks.insert((0, 0), Chunk { sections: vec![Some(Box::new([0u16; SECTION_VOLUME]))] });
         w.set_block(0, 5, 5, 1);
-        let m = build_section(&w, 0, 0, 0);
+        let m = build_section(&w, 0, 0, 0, None);
         assert_eq!(m.vertices.len(), 20);
     }
 
@@ -248,7 +411,7 @@ mod tests {
         let water = crate::world::blocks::BLOCKS.iter().find(|b| b.name == "water").unwrap().first as u16;
         let grass = crate::world::blocks::BLOCKS.iter().find(|b| b.name == "short_grass").unwrap().first as u16;
         let w = world_with(&[(1, 1, 1, grass), (5, 5, 5, water)]);
-        let m = build_section(&w, 0, 0, 0);
+        let m = build_section(&w, 0, 0, 0, None);
         assert_eq!(m.vertices.len(), 24);
         assert_eq!(m.opaque_index_count, 0);
         assert_eq!(m.indices.len(), 36);
@@ -257,7 +420,36 @@ mod tests {
     }
 
     #[test]
-    fn vertex_is_16_bytes() {
-        assert_eq!(std::mem::size_of::<Vertex>(), 16);
+    fn vertex_is_20_bytes() {
+        assert_eq!(std::mem::size_of::<Vertex>(), 20);
+    }
+
+    #[test]
+    fn textured_cubes_use_models_and_cull() {
+        use crate::world::blocks::STATE_COUNT;
+        use crate::world::model::*;
+        use std::sync::Arc;
+        let atlas = AtlasLayout { columns: 4, width: 64, height: 64 };
+        let mut faces: [Option<FaceDef>; 6] = Default::default();
+        for d in Dir::ALL {
+            faces[d as usize] = Some(FaceDef { uv: None, texture: 1, cull: Some(d), rotation: 0, tint: false });
+        }
+        let cube = Placed {
+            elements: Arc::new(vec![Element { from: [0.0; 3], to: [16.0; 3], rotation: None, faces, shade: true }]),
+            x: 0,
+            y: 0,
+        };
+        let baked = Arc::new(bake(&[cube], &atlas));
+        let empty = Arc::new(Vec::new());
+        let n = STATE_COUNT as usize;
+        let mut quads = vec![empty; n];
+        let mut full = vec![false; n];
+        quads[1] = baked;
+        full[1] = true;
+        let set = ModelSet { atlas, quads, full_opaque: full, translucent: vec![false; n], water: 2, lava: 3 };
+        let w = world_with(&[(3, 3, 3, 1), (4, 3, 3, 1)]);
+        let m = build_section(&w, 0, 0, 0, Some(&set));
+        assert_eq!(m.vertices.len(), 40);
+        assert!(m.vertices.iter().all(|v| v.uv != WHITE_UV));
     }
 }

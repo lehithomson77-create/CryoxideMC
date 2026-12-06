@@ -71,6 +71,32 @@ struct HomeView: View {
         }
     }
 
+    /// Where the game's own textures are up to (they download after the
+    /// first Microsoft sign-in; until then blocks are plain colours).
+    @ViewBuilder private var texturesRow: some View {
+        switch engine.assetsState {
+        case "downloading", "loading":
+            VStack(alignment: .leading, spacing: 4) {
+                Text(engine.assetsMessage).font(.subheadline)
+                ProgressView(value: Double(engine.assetsProgress))
+            }
+        case "ready":
+            Label("Minecraft textures ready", systemImage: "checkmark.seal.fill")
+                .font(.subheadline)
+                .foregroundStyle(.green)
+        case "error":
+            Label(engine.assetsMessage, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(.orange)
+        default:
+            if engine.playerName == nil {
+                Text("Sign in once to get Minecraft's textures. Until then, blocks are drawn in plain colours.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var accountSection: some View {
         Section("Account") {
             if let name = engine.playerName {
@@ -95,6 +121,7 @@ struct HomeView: View {
                 }
                 .disabled(engine.signingIn)
             }
+            texturesRow
             if usingOffline {
                 TextField("Offline name (3–16 letters, numbers, _)", text: $offlineName)
                     .textInputAutocapitalization(.never)

@@ -16,6 +16,7 @@ use std::thread;
 
 use serde::{Deserialize, Serialize};
 
+mod assets;
 mod auth;
 mod conn;
 mod crypto;
@@ -39,6 +40,8 @@ pub enum Event {
     Disconnected { reason: String },
     Health { health: f32, food: i32 },
     HeldSlot { slot: i32 },
+    /// The game's textures: "downloading", "loading", "ready" or "error".
+    Assets { state: String, progress: f32, message: String },
 }
 
 /// Something the app asks for.
@@ -64,6 +67,10 @@ enum Command {
     },
     AcceptCodeOfConduct,
     Disconnect,
+    /// Where OxideMC keeps downloaded game files (the app's own folder).
+    SetDataDir {
+        path: String,
+    },
 }
 
 static EVENTS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
@@ -129,6 +136,8 @@ fn finish_sign_in(result: Result<auth::Account, String>) {
             if let Ok(mut a) = ACCOUNT.lock() {
                 *a = Some(account);
             }
+            // Signed in: the player owns the game, so fetch its textures.
+            assets::ensure(true);
         }
         Err(message) => emit(Event::AuthError { message }),
     }
@@ -197,6 +206,11 @@ fn handle(command: Command) {
             }
         }
         Command::Disconnect => disconnect_current(),
+        Command::SetDataDir { path } => {
+            assets::set_data_dir(path.into());
+            // Already downloaded on an earlier sign-in: load it now.
+            assets::ensure(false);
+        }
     }
 }
 
@@ -379,6 +393,69 @@ pub extern "C" fn oxide_select_slot(slot: i32) {
     if let Some(g) = current_game() {
         g.send(&proto::packets::set_carried_item(slot.clamp(0, 8) as i16));
     }
+}
+
+/// Hands over the block texture atlas (RGBA) if it changed since `known`.
+/// Returns its version, or 0 when there is none, and fills `width`,
+/// `height` and `pixels` only when it is newer than `known`. The pixels stay
+/// valid until the next call.
+///
+/// # Safety
+/// The out pointers must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn oxide_atlas(known: u64, width: *mut u32, height: *mut u32, pixels: *mut *const u8) -> u64 {
+    static LENT: Mutex<Option<Arc<assets::Atlas>>> = Mutex::new(None);
+    let (version, atlas) = assets::atlas();
+    if version == 0 || version == known {
+        return version;
+    }
+    let Some(atlas) = atlas else { return 0 };
+    if width.is_null() || height.is_null() || pixels.is_null() {
+        return 0;
+    }
+    *width = atlas.width;
+    *height = atlas.height;
+    *pixels = atlas.pixels.as_ptr();
+    if let Ok(mut l) = LENT.lock() {
+        *l = Some(atlas);
+    }
+    version
+}
+
+/// Hands: 1 finger down to break (hold), 2 finger lifted, 3 tap to use or
+/// place.
+#[no_mangle]
+pub extern "C" fn oxide_action(kind: i32) {
+    if let Some(g) = current_game() {
+        match kind {
+            1 => g.hold_break(true),
+            2 => g.hold_break(false),
+            3 => g.use_on_target(),
+            _ => {}
+        }
+    }
+}
+
+/// How far the block being broken is (0..1), or -1 when not breaking.
+#[no_mangle]
+pub extern "C" fn oxide_break_progress() -> f32 {
+    current_game().map(|g| g.break_progress()).unwrap_or(-1.0)
+}
+
+/// Whether the crosshair is on a block (1) or not (0); the block's
+/// coordinates go into `pos`.
+///
+/// # Safety
+/// `pos` must point to 3 writable i32s (or be NULL).
+#[no_mangle]
+pub unsafe extern "C" fn oxide_target(pos: *mut i32) -> i32 {
+    let Some(hit) = current_game().and_then(|g| g.target()) else { return 0 };
+    if !pos.is_null() {
+        *pos = hit.x;
+        *pos.add(1) = hit.y;
+        *pos.add(2) = hit.z;
+    }
+    1
 }
 
 /// The Minecraft: Java Edition version this engine speaks, e.g. "26.3".
