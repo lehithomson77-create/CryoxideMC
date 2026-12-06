@@ -28,6 +28,7 @@ mod local;
 pub mod proto;
 mod session;
 mod social;
+mod worldgen;
 mod sound;
 pub mod world;
 

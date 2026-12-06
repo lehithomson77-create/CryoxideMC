@@ -5,6 +5,7 @@ pub mod block_sounds;
 pub mod blocks;
 pub mod chunk;
 pub mod entity;
+pub mod gen;
 pub mod interact;
 pub mod light;
 pub mod mesh;

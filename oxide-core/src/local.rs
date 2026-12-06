@@ -120,6 +120,8 @@ pub struct LocalWorld {
     mobs: Mutex<HashMap<i32, Mob>>,
     next_id: AtomicI32,
     dice: Mutex<Dice>,
+    /// The game's own world generation (None: OxideMC's simple one).
+    gen: Option<Arc<crate::world::gen::chunk::Generator>>,
 }
 
 impl LocalWorld {
@@ -132,9 +134,10 @@ impl LocalWorld {
         let (x, y, z, yaw, pitch) = game.player.lock().map(|p| (p.x, p.y, p.z, p.yaw, p.pitch)).unwrap_or_default();
         let health = self.health.lock().map(|h| *h).unwrap_or(20.0);
         let mut out = format!(
-            "seed {}\nmode {}\nplayer {x} {y} {z} {yaw} {pitch}\nhealth {health}\n",
+            "seed {}\nmode {}\ngen {}\nplayer {x} {y} {z} {yaw} {pitch}\nhealth {health}\n",
             self.seed,
-            if self.survival { "survival" } else { "creative" }
+            if self.survival { "survival" } else { "creative" },
+            if self.gen.is_some() { "vanilla" } else { "classic" }
         );
         if let Ok(inv) = game.inventory.lock() {
             for (i, s) in inv.player.iter().enumerate() {
@@ -1034,6 +1037,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
     let saved = std::fs::read_to_string(dir.join("world.txt")).unwrap_or_default();
     let mut saved_seed = None;
     let mut saved_mode = None;
+    let mut saved_gen: Option<String> = None;
     let mut player: Option<Vec<f64>> = None;
     let mut health = 20.0f32;
     let mut items: Vec<(usize, String, i32)> = Vec::new();
@@ -1041,6 +1045,8 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
     for l in saved.lines() {
         if let Some(v) = l.strip_prefix("seed ") {
             saved_seed = v.trim().parse::<u64>().ok();
+        } else if let Some(v) = l.strip_prefix("gen ") {
+            saved_gen = Some(v.trim().to_string());
         } else if let Some(v) = l.strip_prefix("mode ") {
             saved_mode = Some(v.trim() == "survival");
         } else if let Some(v) = l.strip_prefix("player ") {
@@ -1067,7 +1073,32 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
     let seed = saved_seed.or(seed).unwrap_or_else(|| {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
     });
-    let spawn = terrain::spawn(seed);
+    // New worlds use the game's own world generation when the game files
+    // are here; older worlds keep the generator they were made with.
+    let want_vanilla = match saved_gen.as_deref() {
+        Some("vanilla") => true,
+        Some(_) => false,
+        None => is_new,
+    };
+    let gen = if want_vanilla {
+        emit(Event::Status { text: "Reading the game's world settings…".into() });
+        match crate::worldgen::from_game_files(seed) {
+            Ok(g) => Some(Arc::new(g)),
+            Err(e) => {
+                emit(Event::Chat { text: format!("Using OxideMC's simple world generator ({e})"), kind: "system".into() });
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if gen.is_some() {
+        emit(Event::Status { text: "Finding a place to start…".into() });
+    }
+    let spawn = match &gen {
+        Some(g) => find_spawn(g),
+        None => terrain::spawn(seed),
+    };
     let world = Arc::new(LocalWorld {
         name: safe.clone(),
         seed,
@@ -1084,6 +1115,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
         mobs: Mutex::new(HashMap::new()),
         next_id: AtomicI32::new(1_000_000),
         dice: Mutex::new(Dice(seed | 1)),
+        gen,
     });
     let writer = Arc::new(Mutex::new(crate::conn::Writer::local()));
     let game = Game::new(writer, terrain::MIN_Y, terrain::HEIGHT);
@@ -1186,8 +1218,16 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                 wanted.into_iter().filter(|c| !loaded.contains(c)).take(4).collect()
             };
             for (cx, cz) in &missing {
-                let (sections, light) = terrain::generate(world.seed, *cx, *cz);
-                game.load_chunk(*cx, *cz, sections, Some(light));
+                match &world.gen {
+                    Some(g) => {
+                        let sections = g.generate(*cx, *cz);
+                        game.load_chunk(*cx, *cz, sections, None);
+                    }
+                    None => {
+                        let (sections, light) = terrain::generate(world.seed, *cx, *cz);
+                        game.load_chunk(*cx, *cz, sections, Some(light));
+                    }
+                }
                 // Put back the player's changes in this chunk.
                 let changes: Vec<((i32, i32, i32), u16)> = world
                     .edits
@@ -1227,6 +1267,33 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
             }
         }
     });
+}
+
+/// A dry place to start near the middle of the world.
+fn find_spawn(g: &crate::world::gen::chunk::Generator) -> (f64, f64, f64) {
+    let watery = |b: &str| b.contains("ocean") || b.contains("river") || b == "beach" || b.contains("swamp");
+    let mut spot = (0, 0);
+    'search: for r in 0..24 {
+        for i in 0..(r * 8).max(1) {
+            let a = i as f64 / (r * 8).max(1) as f64 * std::f64::consts::TAU;
+            let (x, z) = ((a.cos() * r as f64 * 64.0) as i32, (a.sin() * r as f64 * 64.0) as i32);
+            if !watery(g.biome(x, 64, z)) {
+                spot = (x, z);
+                break 'search;
+            }
+        }
+    }
+    let (cx, cz) = (spot.0 >> 4, spot.1 >> 4);
+    let sections = g.generate(cx, cz);
+    let (lx, lz) = ((spot.0 & 15) as usize, (spot.1 & 15) as usize);
+    for y in (g.min_y..g.min_y + g.height - 2).rev() {
+        let ly = (y - g.min_y) as usize;
+        let s = sections[ly >> 4].as_ref().map(|sec| sec[crate::world::chunk::section_index(lx, ly & 15, lz)]).unwrap_or(0);
+        if s != 0 {
+            return (spot.0 as f64 + 0.5, y as f64 + 1.0, spot.1 as f64 + 0.5);
+        }
+    }
+    (spot.0 as f64 + 0.5, 100.0, spot.1 as f64 + 0.5)
 }
 
 /// Saves and closes the singleplayer world, if one is open.

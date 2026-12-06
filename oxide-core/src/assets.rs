@@ -63,6 +63,11 @@ fn status(state: &str, progress: f32, message: &str) {
     emit(Event::Assets { state: state.into(), progress, message: message.into() });
 }
 
+/// The downloaded game file's bytes, if it's here.
+pub fn read_jar() -> Option<Vec<u8>> {
+    std::fs::read(jar_path()?).ok()
+}
+
 fn jar_path() -> Option<PathBuf> {
     let dir = DATA_DIR.lock().ok()?.clone()?;
     Some(dir.join(format!("client-{}.jar", crate::proto::ids::GAME_VERSION)))
@@ -257,7 +262,10 @@ impl<'a> Zip<'a> {
             let comment_len = u16_at(data, at + 32).ok_or_else(bad)? as usize;
             let local = u32_at(data, at + 42).ok_or_else(bad)? as usize;
             let name = data.get(at + 46..at + 46 + name_len).ok_or_else(bad)?;
-            if name.starts_with(b"assets/minecraft/") || name.starts_with(b"data/minecraft/recipe/") || name.starts_with(b"data/minecraft/tags/item/") {
+            if name.starts_with(b"assets/minecraft/") || name.starts_with(b"data/minecraft/recipe/") || name.starts_with(b"data/minecraft/tags/item/")
+                || name.starts_with(b"data/minecraft/tags/block/")
+                || name.starts_with(b"data/minecraft/worldgen/")
+            {
                 if let Ok(name) = std::str::from_utf8(name) {
                     entries.insert(name.to_string(), Entry { method, local, compressed, size });
                 }

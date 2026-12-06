@@ -1,0 +1,427 @@
+//! Building one chunk from the game's world settings: terrain from the
+//! final density, water and lava, biomes from the climate, surface blocks
+//! from the surface rules, then each decoration step's features.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use super::climate::{self, Entry, Target};
+use super::density::{build_grid, Ctx, D};
+use super::features::{Area, Heightmap, Placed};
+use super::noise::NormalNoise;
+use super::rand::Xoroshiro;
+use super::surface::{self, Rule};
+use crate::world::block::{block_index, shape, Shape};
+use crate::world::chunk::{section_index, Section, SECTION_VOLUME};
+
+/// What a biome brings: how warm it is, and its features per step.
+#[derive(Default)]
+pub struct BiomeInfo {
+    pub temperature: f32,
+    pub features: Vec<Vec<Arc<Placed>>>,
+    pub feature_ids: HashSet<String>,
+}
+
+/// Everything needed to build chunks, read from the game's data.
+pub struct Generator {
+    pub seed: u64,
+    pub min_y: i32,
+    pub height: i32,
+    pub sea_level: i32,
+    pub cell_w: i32,
+    pub cell_h: i32,
+    pub default_block: u16,
+    pub default_fluid: u16,
+    pub final_density: D,
+    /// temperature, vegetation (humidity), continents, erosion, depth, ridges (weirdness).
+    pub climate: [D; 6],
+    pub surface_rule: Rule,
+    pub surface_noise: Arc<NormalNoise>,
+    pub surface_secondary: Arc<NormalNoise>,
+    pub info_noise: Arc<NormalNoise>,
+    pub biomes: Vec<Entry>,
+    pub biome_info: HashMap<String, BiomeInfo>,
+    pub bands: Vec<u16>,
+    pub lava: u16,
+    pub water: u16,
+    pub ice: u16,
+    pub snow: u16,
+    pub dirt: u16,
+}
+
+struct ChunkArea<'a> {
+    g: &'a Generator,
+    cx: i32,
+    cz: i32,
+    sections: Vec<Option<Section>>,
+    /// The surface biome of each 4×4 column group.
+    biomes: [&'static str; 16],
+}
+
+impl<'a> ChunkArea<'a> {
+    fn local(&self, x: i32, y: i32, z: i32) -> Option<(usize, usize, usize, usize)> {
+        let (lx, lz) = (x - self.cx * 16, z - self.cz * 16);
+        let ly = y - self.g.min_y;
+        if !(0..16).contains(&lx) || !(0..16).contains(&lz) || ly < 0 || ly >= self.g.height {
+            return None;
+        }
+        Some(((ly >> 4) as usize, lx as usize, (ly & 15) as usize, lz as usize))
+    }
+
+    fn biome_at(&self, x: i32, z: i32) -> &'static str {
+        let (lx, lz) = ((x - self.cx * 16).clamp(0, 15), (z - self.cz * 16).clamp(0, 15));
+        self.biomes[((lz >> 2) * 4 + (lx >> 2)) as usize]
+    }
+
+    fn temperature(&self, biome: &str) -> f32 {
+        self.g.biome_info.get(biome).map(|b| b.temperature).unwrap_or(0.8)
+    }
+}
+
+impl<'a> Area for ChunkArea<'a> {
+    fn get(&self, x: i32, y: i32, z: i32) -> Option<u16> {
+        let (s, lx, ly, lz) = self.local(x, y, z)?;
+        Some(self.sections[s].as_ref().map(|sec| sec[section_index(lx, ly, lz)]).unwrap_or(0))
+    }
+
+    fn set(&mut self, x: i32, y: i32, z: i32, state: u16) {
+        if let Some((s, lx, ly, lz)) = self.local(x, y, z) {
+            let sec = self.sections[s].get_or_insert_with(|| Box::new([0u16; SECTION_VOLUME]));
+            sec[section_index(lx, ly, lz)] = state;
+        }
+    }
+
+    fn height(&self, map: Heightmap, x: i32, z: i32) -> i32 {
+        let top = self.g.min_y + self.g.height - 1;
+        for y in (self.g.min_y..=top).rev() {
+            let Some(s) = self.get(x, y, z) else { return self.g.min_y };
+            if s == 0 {
+                continue;
+            }
+            let blocks = match map {
+                Heightmap::WorldSurface => true,
+                Heightmap::MotionBlocking => shape(s) != Shape::Hidden || shape(s).is_liquid(),
+                Heightmap::OceanFloor => self.is_solid(s),
+            };
+            if blocks {
+                return y + 1;
+            }
+        }
+        self.g.min_y
+    }
+
+    fn biome_has(&self, x: i32, z: i32, feature: &str) -> bool {
+        self.g.biome_info.get(self.biome_at(x, z)).map(|b| b.feature_ids.contains(feature)).unwrap_or(false)
+    }
+
+    fn noise(&self, x: f64, z: f64) -> f64 {
+        self.g.info_noise.value(x, 0.0, z)
+    }
+
+    fn cold(&self, x: i32, y: i32, z: i32) -> bool {
+        let t = self.temperature(self.biome_at(x, z)) - ((y - 80).max(0) as f32) * 0.001_25;
+        t < 0.15
+    }
+
+    fn min_y(&self) -> i32 {
+        self.g.min_y
+    }
+
+    fn world_height(&self) -> i32 {
+        self.g.height
+    }
+
+    fn is_air(&self, s: u16) -> bool {
+        s == 0 || matches!(crate::world::blocks::BLOCKS[block_index(s as u32)].name, "air" | "cave_air" | "void_air")
+    }
+
+    fn is_water(&self, s: u16) -> bool {
+        shape(s) == Shape::Water
+    }
+
+    fn is_solid(&self, s: u16) -> bool {
+        !self.is_air(s) && !shape(s).is_liquid() && shape(s) != Shape::Hidden
+    }
+
+    fn is_soil(&self, s: u16) -> bool {
+        matches!(
+            crate::world::blocks::BLOCKS[block_index(s as u32)].name,
+            "grass_block" | "dirt" | "coarse_dirt" | "podzol" | "rooted_dirt" | "moss_block" | "mycelium" | "mud" | "muddy_mangrove_roots"
+                | "sand" | "red_sand" | "farmland" | "pale_moss_block"
+        )
+    }
+
+    fn is_replaceable(&self, s: u16) -> bool {
+        let name = crate::world::blocks::BLOCKS[block_index(s as u32)].name;
+        self.is_air(s)
+            || matches!(name, "short_grass" | "tall_grass" | "fern" | "large_fern" | "snow" | "vine" | "dead_bush" | "water")
+            || name.ends_with("_leaves")
+    }
+
+    fn block_index(&self, s: u16) -> usize {
+        block_index(s as u32)
+    }
+
+    fn needs_soil(&self, s: u16) -> bool {
+        let name = crate::world::blocks::BLOCKS[block_index(s as u32)].name;
+        matches!(shape(s), Shape::Hidden) && !name.contains("snow") && !name.contains("vine") && !name.contains("lichen")
+    }
+
+    fn special(&self, name: &str) -> u16 {
+        match name {
+            "ice" => self.g.ice,
+            "snow" => self.g.snow,
+            _ => self.g.dirt,
+        }
+    }
+}
+
+impl Generator {
+    fn climate_at(&self, x: i32, y: i32, z: i32, ctx: &Ctx) -> Target {
+        let v: Vec<f64> = self.climate.iter().map(|d| d.eval(x, y, z, ctx)).collect();
+        Target::new(v[0], v[1], v[2], v[3], v[4], v[5])
+    }
+
+    /// The biome at a block (sampled at quarter resolution, like the game).
+    pub fn biome(&self, x: i32, y: i32, z: i32) -> &'static str {
+        let ctx = Ctx::new(None);
+        let t = self.climate_at((x >> 2) << 2, (y >> 2) << 2, (z >> 2) << 2, &ctx);
+        climate::pick(&self.biomes, &t)
+    }
+
+    pub fn generate(&self, cx: i32, cz: i32) -> Vec<Option<Section>> {
+        let count = (self.height / 16) as usize;
+        let mut area = ChunkArea { g: self, cx, cz, sections: (0..count).map(|_| None).collect(), biomes: ["plains"; 16] };
+        let (bx, bz) = (cx * 16, cz * 16);
+
+        // 1. Terrain: solid where the final density is above zero.
+        let grid = build_grid(&[self.final_density.clone()], cx, cz, self.min_y, self.height, self.cell_w, self.cell_h);
+        let ctx = Ctx::new(Some(&grid));
+        let top_y = self.min_y + self.height - 1;
+        let lava_level = self.min_y + 10;
+        for lx in 0..16 {
+            for lz in 0..16 {
+                let (x, z) = (bx + lx, bz + lz);
+                let mut open = true;
+                for y in (self.min_y..=top_y).rev() {
+                    let d = self.final_density.eval(x, y, z, &ctx);
+                    let state = if d > 0.0 {
+                        open = false;
+                        self.default_block
+                    } else if y < self.sea_level && open {
+                        self.default_fluid
+                    } else if y < lava_level {
+                        self.lava
+                    } else {
+                        0
+                    };
+                    if state != 0 {
+                        area.set(x, y, z, state);
+                    }
+                }
+            }
+        }
+
+        // 2. Biomes, at each 4×4 group's surface.
+        let cctx = Ctx::new(None);
+        for gz in 0..4 {
+            for gx in 0..4 {
+                let (x, z) = (bx + gx * 4, bz + gz * 4);
+                let y = area.height(Heightmap::OceanFloor, x + 2, z + 2);
+                let t = self.climate_at(x, (y >> 2) << 2, z, &cctx);
+                area.biomes[(gz * 4 + gx) as usize] = climate::pick(&self.biomes, &t);
+            }
+        }
+
+        // 3. Surface blocks.
+        let mut heights = [[0i32; 16]; 16];
+        for lx in 0..16 {
+            for lz in 0..16 {
+                heights[lz as usize][lx as usize] = area.height(Heightmap::WorldSurface, bx + lx, bz + lz);
+            }
+        }
+        let mut underground: HashMap<(i32, i32, i32), &'static str> = HashMap::new();
+        for lx in 0..16 {
+            for lz in 0..16 {
+                let (x, z) = (bx + lx, bz + lz);
+                let h = |dx: i32, dz: i32| heights[(lz + dz).clamp(0, 15) as usize][(lx + dx).clamp(0, 15) as usize];
+                let steep = h(0, 1) >= h(0, -1) + 4 || h(-1, 0) >= h(1, 0) + 4;
+                let surface_biome = area.biome_at(x, z);
+                let jitter = Xoroshiro::from_seed(self.seed ^ ((x as i64 as u64).wrapping_mul(0x9E37) ^ (z as i64 as u64).wrapping_mul(0x85EB))).next_double();
+                let surface_depth = (self.surface_noise.value(x as f64, 0.0, z as f64) * 2.75 + 3.0 + jitter * 0.25) as i32;
+                let secondary = self.surface_secondary.value(x as f64, 0.0, z as f64);
+                let min_surface = heights[lz as usize][lx as usize] - 8;
+                let mut stone_above = 0;
+                let mut water_height = i32::MIN;
+                let mut run_bottom = i32::MAX;
+                let start = heights[lz as usize][lx as usize];
+                for y in (self.min_y..=start).rev() {
+                    let Some(s) = area.get(x, y, z) else { continue };
+                    if s == 0 {
+                        stone_above = 0;
+                        water_height = i32::MIN;
+                        continue;
+                    }
+                    if shape(s).is_liquid() {
+                        if water_height == i32::MIN {
+                            water_height = y + 1;
+                        }
+                        continue;
+                    }
+                    if run_bottom >= y {
+                        run_bottom = self.min_y - 1;
+                        for yy in (self.min_y - 1..y).rev() {
+                            match area.get(x, yy, z) {
+                                Some(b) if b != 0 && !shape(b).is_liquid() => {}
+                                _ => {
+                                    run_bottom = yy + 1;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    stone_above += 1;
+                    if s != self.default_block {
+                        continue;
+                    }
+                    // Deep down, look up the cave biome (lush caves, deep dark…).
+                    let biome = if y < start - 12 {
+                        *underground.entry((x >> 4, y >> 4, z >> 4)).or_insert_with(|| {
+                            let t = self.climate_at(bx + 8, ((y >> 4) << 4) + 8, bz + 8, &cctx);
+                            climate::pick(&self.biomes, &t)
+                        })
+                    } else {
+                        surface_biome
+                    };
+                    let temp = area.temperature(biome) - ((y - 80).max(0) as f32) * 0.001_25;
+                    let c = surface::Ctx {
+                        x,
+                        y,
+                        z,
+                        min_y: self.min_y,
+                        height: self.height,
+                        biome,
+                        surface_depth,
+                        surface_secondary: secondary,
+                        stone_above,
+                        stone_below: y - run_bottom + 1,
+                        water_height,
+                        min_surface,
+                        steep,
+                        cold: temp < 0.15,
+                        bands: &self.bands,
+                    };
+                    if let Some(new) = self.surface_rule.apply(&c) {
+                        area.set(x, y, z, new);
+                    }
+                }
+            }
+        }
+
+        // 4. Features, step by step, from every biome in the chunk.
+        let mut present: Vec<&'static str> = area.biomes.to_vec();
+        present.sort();
+        present.dedup();
+        let steps = present.iter().filter_map(|b| self.biome_info.get(*b)).map(|i| i.features.len()).max().unwrap_or(0);
+        let deco = decoration_seed(self.seed, bx, bz);
+        for step in 0..steps {
+            let mut list: Vec<Arc<Placed>> = Vec::new();
+            let mut seen = HashSet::new();
+            for b in &present {
+                if let Some(info) = self.biome_info.get(*b) {
+                    if let Some(fs) = info.features.get(step) {
+                        for f in fs {
+                            if seen.insert(f.id.clone()) {
+                                list.push(f.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            for (index, f) in list.iter().enumerate() {
+                let mut r = Xoroshiro::from_seed(deco.wrapping_add(index as u64).wrapping_add(10000 * step as u64));
+                f.place(&mut area, &mut r, (bx, 0, bz));
+            }
+        }
+        area.sections
+    }
+}
+
+/// A chunk's decoration seed, as the game makes it from the world seed.
+pub fn decoration_seed(seed: u64, x: i32, z: i32) -> u64 {
+    let mut r = Xoroshiro::from_seed(seed);
+    let a = r.next_u64() | 1;
+    let b = r.next_u64() | 1;
+    ((x as i64 as u64).wrapping_mul(a).wrapping_add((z as i64 as u64).wrapping_mul(b))) ^ seed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::block::state_of;
+    use crate::world::gen::density::Df;
+    use crate::world::gen::features::{Feature, IntP, OreTarget, Placement};
+    use crate::world::gen::surface::Cond;
+
+    #[test]
+    fn builds_a_simple_world() {
+        let s = |n: &str| state_of(n, &[]).unwrap();
+        let world = Xoroshiro::from_seed(1).fork_positional();
+        let noise = Arc::new(NormalNoise::named(&world, "minecraft:surface", -6, &[1.0, 1.0, 1.0]));
+        // Solid below y 64, air above.
+        let density: D = Arc::new(Df::YGradient { from_y: 0, to_y: 128, from_value: 1.0, to_value: -1.0 });
+        let zero: D = Df::constant(0.0);
+        let floor = Cond::StoneDepth { offset: 0, add_surface_depth: false, secondary_range: 0, ceiling: false };
+        let rule = Rule::If(floor, Box::new(Rule::Block(s("grass_block"))));
+        let ore = Arc::new(Placed {
+            id: "minecraft:ore_coal".into(),
+            feature: Arc::new(Feature::Ore {
+                size: 17,
+                discard: 0.0,
+                targets: vec![(OreTarget::Blocks(vec![block_index(s("stone") as u32)]), s("coal_ore"))],
+            }),
+            placement: vec![Placement::Count(IntP::Const(20)), Placement::InSquare, Placement::Height(crate::world::gen::features::HeightP::Uniform(
+                crate::world::gen::surface::Anchor::Absolute(0),
+                crate::world::gen::surface::Anchor::Absolute(50),
+            ))],
+        });
+        let mut info = HashMap::new();
+        info.insert("plains".to_string(), BiomeInfo { temperature: 0.8, features: vec![vec![ore]], feature_ids: HashSet::new() });
+        let g = Generator {
+            seed: 1,
+            min_y: -64,
+            height: 384,
+            sea_level: 63,
+            cell_w: 4,
+            cell_h: 8,
+            default_block: s("stone"),
+            default_fluid: s("water"),
+            final_density: density,
+            climate: [zero.clone(), zero.clone(), Df::constant(0.3), Df::constant(0.3), zero.clone(), Df::constant(-0.2)],
+            surface_rule: rule,
+            surface_noise: noise.clone(),
+            surface_secondary: noise.clone(),
+            info_noise: noise,
+            biomes: vec![climate::Entry { params: [climate::Span { min: -10000, max: 10000 }; 6], offset: 0, biome: "plains" }],
+            biome_info: info,
+            bands: vec![],
+            lava: s("lava"),
+            water: s("water"),
+            ice: s("ice"),
+            snow: s("snow"),
+            dirt: s("dirt"),
+        };
+        let sections = g.generate(0, 0);
+        let at = |x: usize, y: i32, z: usize| {
+            let ly = (y + 64) as usize;
+            sections[ly >> 4].as_ref().map(|sec| sec[section_index(x, ly & 15, z)]).unwrap_or(0)
+        };
+        assert_eq!(at(5, 63, 5), s("grass_block"));
+        assert_eq!(at(5, 64, 5), 0);
+        assert_eq!(at(5, 40, 5), s("stone"));
+        assert_eq!(at(5, -60, 5), s("stone"));
+        let coal = (0..16).flat_map(|x| (0..16).flat_map(move |z| (0..50).map(move |y| (x, y, z)))).filter(|&(x, y, z)| at(x, y, z) == s("coal_ore")).count();
+        assert!(coal > 50, "coal blocks: {coal}");
+        assert_eq!(g.biome(0, 64, 0), "plains");
+    }
+}
