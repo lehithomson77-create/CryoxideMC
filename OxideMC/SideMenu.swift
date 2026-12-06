@@ -86,6 +86,7 @@ struct SettingsPage: View {
     @AppStorage("renderDistance") private var renderDistance = 8
     @AppStorage("virtualCursor") private var virtualCursor = false
     @AppStorage("haptics") private var haptics = true
+    @AppStorage("soundVolume") private var soundVolume = 1.0
 
     var body: some View {
         Form {
@@ -96,6 +97,14 @@ struct SettingsPage: View {
                 }
                 Stepper("Render distance: \(renderDistance) chunks", value: $renderDistance, in: 2...16)
                 Text("Lower render distance runs cooler and saves battery. Takes effect when you next join a server.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Sound") {
+                VStack(alignment: .leading) {
+                    Text("Volume: \(Int(soundVolume * 100))%")
+                    Slider(value: $soundVolume, in: 0...1, step: 0.05)
+                }
+                Text("Sounds come from Mojang the first time they play, after you've signed in once.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Touch") {

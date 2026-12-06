@@ -472,7 +472,12 @@ impl Session {
                     let (x, y, z) = crate::world::chunk::unpack_block_pos(r.i64()?);
                     let state = r.varint()?;
                     if let Some(game) = &self.game {
-                        game.set_block(x, y, z, state.clamp(0, u16::MAX as i32) as u16);
+                        game.server_block(x, y, z, state.clamp(0, u16::MAX as i32) as u16);
+                    }
+                }
+                play_cb::SOUND | play_cb::SOUND_ENTITY => {
+                    if let Some(game) = &self.game {
+                        let _ = game.read_sound(&mut r, id == play_cb::SOUND_ENTITY);
                     }
                 }
                 play_cb::SECTION_BLOCKS_UPDATE => {

@@ -61,6 +61,11 @@ pub struct Game {
     /// Time of day (0..24000) and how fast it runs (ticks per tick).
     day_time: Mutex<(f32, f32)>,
     pub entities: Mutex<Entities>,
+    /// Where a block was just placed against, waiting for the server to
+    /// confirm it (to play the place sound).
+    pending_place: Mutex<Option<((i32, i32, i32), Instant)>>,
+    /// Distance walked since the last footstep.
+    walked: Mutex<f64>,
     /// Ticks until the next attack is allowed.
     attack_cooldown: Mutex<u32>,
 }
@@ -86,6 +91,8 @@ impl Game {
             inventory: Mutex::new(Inventory::default()),
             day_time: Mutex::new((6000.0, 0.0)),
             entities: Mutex::new(Entities::default()),
+            pending_place: Mutex::new(None),
+            walked: Mutex::new(0.0),
             attack_cooldown: Mutex::new(0),
         })
     }
@@ -177,6 +184,69 @@ impl Game {
         let Ok(mut s) = self.sequence.lock() else { return 0 };
         *s = s.wrapping_add(1).max(1);
         *s
+    }
+
+    fn eye(&self) -> [f64; 3] {
+        self.player.lock().map(|p| p.eye_position(1.0)).unwrap_or([0.0; 3])
+    }
+
+    /// Plays one of a block's sounds (0 break, 1 step, 2 place, 3 hit) there.
+    fn block_sound(&self, state: u16, which: usize, x: i32, y: i32, z: i32, volume: f32) {
+        let t = crate::sound::block_sounds(state);
+        let event = [t.2, t.3, t.4, t.5][which.min(3)];
+        if event.is_empty() {
+            return;
+        }
+        let (v, pitch) = match which {
+            1 => (t.0 * 0.15, t.1),
+            3 => (t.0 * 0.25, t.1 * 0.5),
+            _ => ((t.0 + 1.0) / 2.0, t.1 * 0.8),
+        };
+        crate::sound::play_at(event, v * volume, pitch, [x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5], self.eye());
+    }
+
+    /// A block change from the server.
+    pub fn server_block(&self, x: i32, y: i32, z: i32, state: u16) {
+        let placed = self
+            .pending_place
+            .lock()
+            .ok()
+            .and_then(|mut p| match *p {
+                Some((pos, t)) if pos == (x, y, z) && t.elapsed() < Duration::from_secs(2) && state != 0 => p.take(),
+                _ => None,
+            })
+            .is_some();
+        if placed {
+            self.block_sound(state, 2, x, y, z, 1.0);
+        }
+        self.set_block(x, y, z, state);
+    }
+
+    /// Server sounds: `sound` (at a place) and `sound_entity` (at a mob).
+    pub fn read_sound(&self, r: &mut crate::proto::wire::Reader, on_entity: bool) -> crate::proto::wire::WireResult<()> {
+        let holder = r.varint()?;
+        let name = if holder == 0 {
+            let n = r.string(32767)?;
+            if r.bool()? {
+                r.f32()?;
+            }
+            n
+        } else {
+            crate::proto::registries::SOUND_EVENTS.get(holder as usize - 1).copied().unwrap_or("").to_string()
+        };
+        let _category = r.varint()?;
+        let pos = if on_entity {
+            let id = r.varint()?;
+            self.entities.lock().ok().and_then(|e| e.list.get(&id).map(|e| e.pos))
+        } else {
+            Some([r.i32()? as f64 / 8.0, r.i32()? as f64 / 8.0, r.i32()? as f64 / 8.0])
+        };
+        let volume = r.f32()?;
+        let pitch = r.f32()?;
+        if let Some(pos) = pos {
+            crate::sound::play_at(&name, volume, pitch, pos, self.eye());
+        }
+        Ok(())
     }
 
     /// The block under the crosshair right now.
@@ -277,6 +347,10 @@ impl Game {
             (hit.point[1] - hit.y as f64).clamp(0.0, 1.0) as f32,
             (hit.point[2] - hit.z as f64).clamp(0.0, 1.0) as f32,
         ];
+        let (dx, dy, dz) = hit.face.offset();
+        if let Ok(mut p) = self.pending_place.lock() {
+            *p = Some(((hit.x + dx, hit.y + dy, hit.z + dz), Instant::now()));
+        }
         let seq = self.next_sequence();
         self.send(&p::use_item_on(hit.x, hit.y, hit.z, hit.face as u8, cursor, seq));
         self.send(&p::punch());
@@ -325,6 +399,7 @@ impl Game {
                 }
                 Some(0) => {
                     // Instant: the start packet was enough.
+                    self.block_sound(state, 0, hit.x, hit.y, hit.z, 1.0);
                     self.set_block(hit.x, hit.y, hit.z, 0);
                     self.store_breaking(None);
                     if let Ok(mut c) = self.break_cooldown.lock() {
@@ -344,6 +419,9 @@ impl Game {
         if b.ticks >= b.needed {
             let seq = self.next_sequence();
             self.send(&p::player_action(2, b.hit.x, b.hit.y, b.hit.z, b.hit.face as u8, seq));
+            if let Some(st) = self.world.lock().ok().and_then(|w| w.block(b.hit.x, b.hit.y, b.hit.z)) {
+                self.block_sound(st, 0, b.hit.x, b.hit.y, b.hit.z, 1.0);
+            }
             self.set_block(b.hit.x, b.hit.y, b.hit.z, 0);
             self.store_breaking(None);
             if let Ok(mut c) = self.break_cooldown.lock() {
@@ -354,7 +432,40 @@ impl Game {
             if b.ticks % 5 == 0 {
                 self.send(&p::punch());
             }
+            if b.ticks % 4 == 1 {
+                if let Some(st) = self.world.lock().ok().and_then(|w| w.block(b.hit.x, b.hit.y, b.hit.z)) {
+                    self.block_sound(st, 3, b.hit.x, b.hit.y, b.hit.z, 1.0);
+                }
+            }
             self.store_breaking(Some(b));
+        }
+    }
+
+    /// A footstep sound every so often while walking on the ground.
+    fn footsteps(&self) {
+        let (moved, ground, x, y, z) = {
+            let Ok(pl) = self.player.lock() else { return };
+            let d = ((pl.x - pl.prev.0).powi(2) + (pl.z - pl.prev.2).powi(2)).sqrt();
+            (d, pl.on_ground && !pl.sneaking && !pl.in_water, pl.x, pl.y, pl.z)
+        };
+        if !ground {
+            return;
+        }
+        let step = {
+            let Ok(mut w) = self.walked.lock() else { return };
+            *w += moved;
+            if *w > 1.7 {
+                *w = 0.0;
+                true
+            } else {
+                false
+            }
+        };
+        if step {
+            let (bx, by, bz) = (x.floor() as i32, (y - 0.2).floor() as i32, z.floor() as i32);
+            if let Some(st) = self.world.lock().ok().and_then(|w| w.block(bx, by, bz)).filter(|s| *s != 0) {
+                self.block_sound(st, 1, bx, by, bz, 1.0);
+            }
         }
     }
 
@@ -597,6 +708,7 @@ impl Game {
             if let Ok(mut e) = self.entities.lock() {
                 e.tick();
             }
+            self.footsteps();
             if let Ok(mut c) = self.attack_cooldown.lock() {
                 *c = c.saturating_sub(1);
             }

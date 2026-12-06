@@ -18,7 +18,7 @@ use crate::world::blocks::{BLOCKS, STATE_COUNT};
 use crate::world::model::{self, AtlasLayout, Dir, Element, ElementRotation, FaceDef, ModelSet, Placed, Quad};
 use crate::{emit, Event};
 
-const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+pub(crate) const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const ATLAS_COLUMNS: u32 = 64;
 
 /// The block texture atlas: RGBA, `width` × `height`.
@@ -82,6 +82,7 @@ pub fn ensure(may_download: bool) {
 
 fn load(may_download: bool) -> Result<bool, String> {
     let Some(path) = jar_path() else { return Ok(false) };
+    let dir = path.parent().map(|p| p.to_path_buf());
     if !path.exists() {
         if !may_download {
             return Ok(false);
@@ -112,6 +113,9 @@ fn load(may_download: bool) -> Result<bool, String> {
     }
     if let Some(game) = crate::current_game() {
         game.set_models(Some(set));
+    }
+    if let Some(dir) = dir {
+        crate::sound::enable(dir.join("sounds"));
     }
     Ok(true)
 }

@@ -1,6 +1,7 @@
 //! The game world on the client: blocks, meshes for drawing, and the player.
 
 pub mod block;
+pub mod block_sounds;
 pub mod blocks;
 pub mod chunk;
 pub mod entity;

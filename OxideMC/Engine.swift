@@ -257,6 +257,10 @@ final class Engine: ObservableObject {
             inventory = state
             let bar = (event["hotbar"] as? [Any] ?? []).map { SlotItem($0) }
             if bar.count == 9 { hotbar = bar }
+        case "sound":
+            SoundPlayer.shared.play(path: text("path"),
+                                    volume: (event["volume"] as? NSNumber)?.floatValue ?? 1,
+                                    pitch: (event["pitch"] as? NSNumber)?.floatValue ?? 1)
         case "abilities":
             flying = event["flying"] as? Bool ?? false
             mayFly = event["may_fly"] as? Bool ?? false

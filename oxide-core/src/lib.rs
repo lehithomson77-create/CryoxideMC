@@ -25,6 +25,7 @@ mod inventory;
 mod json_text;
 pub mod proto;
 mod session;
+mod sound;
 pub mod world;
 
 /// Something for the app to show.
@@ -50,6 +51,8 @@ pub enum Event {
     OpenScreen {},
     /// The server closed it.
     CloseScreen {},
+    /// Play a sound file (WAV) at a volume (0..1) and pitch (rate).
+    Sound { path: String, volume: f32, pitch: f32 },
     /// Flying allowed / on (creative and spectator).
     Abilities { flying: bool, may_fly: bool },
     /// The game's textures: "downloading", "loading", "ready" or "error".
