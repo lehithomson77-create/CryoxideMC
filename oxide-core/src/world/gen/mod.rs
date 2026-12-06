@@ -1,6 +1,7 @@
 //! World generation from the game's own settings.
 
 pub mod builtin;
+pub mod carver;
 pub mod chunk;
 pub mod climate;
 pub mod density;

@@ -648,6 +648,7 @@ pub fn load(zip: &Zip, seed: u64) -> Result<Generator, String> {
     let mut l = Loader { zip, world, dfs: HashMap::new(), noises: HashMap::new(), placed: HashMap::new(), tags: HashMap::new(), blended: None };
     let settings = l.json("data/minecraft/worldgen/noise_settings/overworld.json").ok_or("The game files have no world settings")?;
     let noise = settings.get("noise").cloned().unwrap_or(Value::Null);
+    let (min_y, height) = (int(noise.get("min_y"), -64), int(noise.get("height"), 384));
     let router = settings.get("noise_router").cloned().ok_or("The world settings have no noise router")?;
     let mut get = |k: &str| match router.get(k) {
         Some(v) => l.df(v),
@@ -667,6 +668,8 @@ pub fn load(zip: &Zip, seed: u64) -> Result<Generator, String> {
     let table = climate::overworld();
     let names: HashSet<&str> = table.iter().map(|e| e.biome).collect();
     let mut biome_info = HashMap::new();
+    let mut carvers: Vec<crate::world::gen::carver::Carver> = Vec::new();
+    let mut carver_ids: HashMap<String, Option<usize>> = HashMap::new();
     for name in names {
         let Some(b) = l.json(&format!("data/minecraft/worldgen/biome/{name}.json")) else { continue };
         let mut features = Vec::new();
@@ -686,7 +689,32 @@ pub fn load(zip: &Zip, seed: u64) -> Result<Generator, String> {
             }
             features.push(placed);
         }
-        biome_info.insert(name.to_string(), BiomeInfo { temperature: num(b.get("temperature"), 0.8) as f32, features, feature_ids: ids });
+        // Its carvers: a list, or (older files) lists by "air"/"liquid".
+        let mut carver_list = Vec::new();
+        let ids_here: Vec<String> = match b.get("carvers") {
+            Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            Some(Value::String(t)) => vec![t.clone()],
+            Some(Value::Object(o)) => o.values().flat_map(|v| match v {
+                Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>(),
+                Value::String(t) => vec![t.clone()],
+                _ => vec![],
+            }).collect(),
+            _ => vec![],
+        };
+        for id in ids_here {
+            let id = short(&id).to_string();
+            let index = *carver_ids.entry(id.clone()).or_insert_with(|| {
+                let c = l.json(&format!("data/minecraft/worldgen/configured_carver/{id}.json")).and_then(|v| carver(&v, min_y, height));
+                c.map(|c| {
+                    carvers.push(c);
+                    carvers.len() - 1
+                })
+            });
+            if let Some(i) = index {
+                carver_list.push(i);
+            }
+        }
+        biome_info.insert(name.to_string(), BiomeInfo { temperature: num(b.get("temperature"), 0.8) as f32, features, feature_ids: ids, carvers: carver_list });
     }
     let s = |n: &str| state_of(n, &[]).unwrap_or(1);
     let bands = ["orange_terracotta", "terracotta", "yellow_terracotta", "terracotta", "brown_terracotta", "red_terracotta", "terracotta", "white_terracotta", "light_gray_terracotta", "terracotta", "orange_terracotta", "red_terracotta"]
@@ -719,6 +747,53 @@ pub fn load(zip: &Zip, seed: u64) -> Result<Generator, String> {
         snow: s("snow"),
         dirt: s("dirt"),
         structures: None,
+        carvers,
+        tunnels: Default::default(),
+        start_biomes: Default::default(),
+    })
+}
+
+/// A float provider as a range (fixed, or uniform between two values).
+fn frange(v: Option<&Value>, default: f32) -> crate::world::gen::carver::Range {
+    use crate::world::gen::carver::Range;
+    match v {
+        Some(Value::Number(n)) => {
+            let f = n.as_f64().unwrap_or(default as f64) as f32;
+            Range(f, f)
+        }
+        Some(o) => {
+            let lo = o.get("min_inclusive").or_else(|| o.get("min")).and_then(|x| x.as_f64()).unwrap_or(default as f64) as f32;
+            let hi = o.get("max_inclusive").or_else(|| o.get("max")).or_else(|| o.get("max_exclusive")).and_then(|x| x.as_f64()).unwrap_or(lo as f64) as f32;
+            Range(lo, hi)
+        }
+        None => Range(default, default),
+    }
+}
+
+/// A configured carver (caves and canyons; nether caves aren't for here).
+fn carver(v: &Value, min_y: i32, height: i32) -> Option<crate::world::gen::carver::Carver> {
+    use crate::world::gen::carver::{Carver, CarverKind, Range};
+    let kind = match short(v.get("type").and_then(|t| t.as_str()).unwrap_or("")) {
+        "cave" => CarverKind::Cave,
+        "canyon" => CarverKind::Canyon,
+        _ => return None,
+    };
+    let c = v.get("config")?;
+    let lava_level = Loader::anchor(c.get("lava_level")).resolve(min_y, height);
+    let shape = c.get("shape");
+    Some(Carver {
+        kind,
+        probability: c.get("probability").and_then(|p| p.as_f64()).unwrap_or(0.1) as f32,
+        y: Loader::height_p(c.get("y")),
+        y_scale: frange(c.get("yScale"), 1.0),
+        lava_level,
+        horizontal: if kind == CarverKind::Canyon {
+            frange(shape.and_then(|s| s.get("horizontal_radius_factor")), 1.0)
+        } else {
+            frange(c.get("horizontal_radius_multiplier"), 1.0)
+        },
+        vertical: if kind == CarverKind::Canyon { Range(1.0, 1.0) } else { frange(c.get("vertical_radius_multiplier"), 1.0) },
+        floor: if kind == CarverKind::Canyon { Range(-0.6, -0.6) } else { frange(c.get("floor_level"), -0.7) },
     })
 }
 

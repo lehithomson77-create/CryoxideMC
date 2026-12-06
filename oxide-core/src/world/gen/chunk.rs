@@ -3,7 +3,7 @@
 //! from the surface rules, then each decoration step's features.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::climate::{self, Entry, Target};
 use super::density::{build_grid, Ctx, D};
@@ -20,6 +20,8 @@ pub struct BiomeInfo {
     pub temperature: f32,
     pub features: Vec<Vec<Arc<Placed>>>,
     pub feature_ids: HashSet<String>,
+    /// Which of the generator's carvers cut through this biome.
+    pub carvers: Vec<usize>,
 }
 
 /// Where structure pieces come from (the game's structure sets).
@@ -54,6 +56,11 @@ pub struct Generator {
     pub snow: u16,
     pub dirt: u16,
     pub structures: Option<Arc<dyn StructureSource>>,
+    /// Caves and ravines (the game's configured carvers).
+    pub carvers: Vec<super::carver::Carver>,
+    pub tunnels: super::carver::TunnelCache,
+    /// The biome at each chunk's middle (where its tunnels start).
+    pub start_biomes: Mutex<HashMap<(i32, i32), &'static str>>,
 }
 
 struct ChunkArea<'a> {
@@ -189,6 +196,72 @@ impl Generator {
     fn climate_at(&self, x: i32, y: i32, z: i32, ctx: &Ctx) -> Target {
         let v: Vec<f64> = self.climate.iter().map(|d| d.eval(x, y, z, ctx)).collect();
         Target::new(v[0], v[1], v[2], v[3], v[4], v[5])
+    }
+
+    fn start_biome(&self, sx: i32, sz: i32) -> &'static str {
+        if let Some(b) = self.start_biomes.lock().ok().and_then(|m| m.get(&(sx, sz)).copied()) {
+            return b;
+        }
+        let b = self.biome(sx * 16 + 8, self.sea_level - 10, sz * 16 + 8);
+        if let Ok(mut m) = self.start_biomes.lock() {
+            if m.len() > 16384 {
+                m.clear();
+            }
+            m.insert((sx, sz), b);
+        }
+        b
+    }
+
+    /// Cuts the tunnels and ravines that reach this chunk.
+    fn carve(&self, area: &mut ChunkArea, cx: i32, cz: i32) {
+        use super::carver::{tunnels, REACH};
+        let (x0, z0) = (cx * 16, cz * 16);
+        let air = 0u16;
+        for sx in cx - REACH..=cx + REACH {
+            for sz in cz - REACH..=cz + REACH {
+                let biome = self.start_biome(sx, sz);
+                let Some(info) = self.biome_info.get(biome) else { continue };
+                for &ci in &info.carvers {
+                    let Some(c) = self.carvers.get(ci) else { continue };
+                    let blobs = self.tunnels.get((ci, sx, sz), || tunnels(c, self.seed, ci as u64 * 0x9E37_79B9, sx, sz, self.min_y, self.height));
+                    for b in blobs.iter() {
+                        if b.x + b.rh < x0 as f64 - 1.0 || b.x - b.rh > x0 as f64 + 17.0 || b.z + b.rh < z0 as f64 - 1.0 || b.z - b.rh > z0 as f64 + 17.0 {
+                            continue;
+                        }
+                        let (xa, xb) = (((b.x - b.rh).floor() as i32).max(x0), ((b.x + b.rh).ceil() as i32).min(x0 + 15));
+                        let (za, zb) = (((b.z - b.rh).floor() as i32).max(z0), ((b.z + b.rh).ceil() as i32).min(z0 + 15));
+                        let (ya, yb) = (((b.y - b.rv).floor() as i32).max(self.min_y + 1), ((b.y + b.rv).ceil() as i32).min(self.min_y + self.height - 1));
+                        for x in xa..=xb {
+                            let dx = (x as f64 + 0.5 - b.x) / b.rh;
+                            for z in za..=zb {
+                                let dz = (z as f64 + 0.5 - b.z) / b.rh;
+                                if dx * dx + dz * dz >= 1.0 {
+                                    continue;
+                                }
+                                for y in ya..=yb {
+                                    let dy = (y as f64 + 0.5 - b.y) / b.rv;
+                                    if dy <= b.floor || dx * dx + dy * dy + dz * dz >= 1.0 {
+                                        continue;
+                                    }
+                                    let Some(s) = area.get(x, y, z) else { continue };
+                                    if s == 0 || !area.is_solid(s) || crate::world::block::block_of(s as u32).hardness < 0.0 {
+                                        continue;
+                                    }
+                                    // Keep water where it is: no carving next to it.
+                                    let wet = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, -1)]
+                                        .iter()
+                                        .any(|(ox, oy, oz)| area.get(x + ox, y + oy, z + oz).map_or(false, |n| area.is_water(n)));
+                                    if wet {
+                                        continue;
+                                    }
+                                    area.set(x, y, z, if y <= c.lava_level { self.lava } else { air });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The ground height (first block above solid ground) at a column,
@@ -354,6 +427,11 @@ impl Generator {
             }
         }
 
+        // Caves and ravines.
+        if !self.carvers.is_empty() {
+            self.carve(&mut area, cx, cz);
+        }
+
         // 4. Structures (villages, shipwrecks…) reaching into this chunk.
         if let Some(src) = &self.structures {
             let pieces = src.pieces_for(self, cx, cz);
@@ -468,7 +546,7 @@ mod tests {
             ))],
         });
         let mut info = HashMap::new();
-        info.insert("plains".to_string(), BiomeInfo { temperature: 0.8, features: vec![vec![ore]], feature_ids: HashSet::new() });
+        info.insert("plains".to_string(), BiomeInfo { temperature: 0.8, features: vec![vec![ore]], feature_ids: HashSet::new(), carvers: Vec::new() });
         let g = Generator {
             seed: 1,
             min_y: -64,
@@ -493,6 +571,9 @@ mod tests {
             snow: s("snow"),
             dirt: s("dirt"),
             structures: None,
+            carvers: Vec::new(),
+            tunnels: Default::default(),
+            start_biomes: Default::default(),
         };
         let sections = g.generate(0, 0);
         let at = |x: usize, y: i32, z: usize| {
