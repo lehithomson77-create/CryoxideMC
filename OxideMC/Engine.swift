@@ -39,6 +39,9 @@ final class Engine: ObservableObject {
     @Published var inventory = InventoryState()
     @Published var hotbar: [SlotItem?] = Array(repeating: nil, count: 9)
     @Published var inventoryOpen = false
+    /// Flying (creative): from the server's abilities.
+    @Published var flying = false
+    @Published var mayFly = false
     /// Bumped when item icons arrive, so views redraw.
     @Published var iconsVersion: UInt64 = 0
     /// The game's textures: "", "downloading", "loading", "ready" or "error".
@@ -71,6 +74,7 @@ final class Engine: ObservableObject {
                 json.withCString { oxide_send($0) }
             }
         }
+        pushSettings()
         timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             self?.drain()
         }
@@ -156,6 +160,14 @@ final class Engine: ObservableObject {
         connecting = false
         inGame = false
         worldReady = false
+    }
+
+    /// Sends field of view and render distance to the engine.
+    func pushSettings() {
+        let d = UserDefaults.standard
+        let fov = d.double(forKey: "fov")
+        let dist = d.integer(forKey: "renderDistance")
+        send(["cmd": "settings", "fov": fov == 0 ? 70 : fov, "view_distance": dist == 0 ? 8 : dist])
     }
 
     func openInventory() {
@@ -245,6 +257,9 @@ final class Engine: ObservableObject {
             inventory = state
             let bar = (event["hotbar"] as? [Any] ?? []).map { SlotItem($0) }
             if bar.count == 9 { hotbar = bar }
+        case "abilities":
+            flying = event["flying"] as? Bool ?? false
+            mayFly = event["may_fly"] as? Bool ?? false
         case "open_screen":
             inventoryOpen = true
         case "close_screen":

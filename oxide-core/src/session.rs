@@ -308,7 +308,7 @@ impl Session {
     }
 
     fn configure(&mut self) -> Result<(), End> {
-        self.send(&p::client_information(config_sb::CLIENT_INFORMATION))?;
+        self.send(&p::client_information(config_sb::CLIENT_INFORMATION, crate::settings().view_distance))?;
         self.send(&p::config_brand())?;
         loop {
             let packet = self.inbound.read_packet()?;

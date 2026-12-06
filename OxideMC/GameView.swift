@@ -343,12 +343,14 @@ struct GameView: View {
     @StateObject private var controls = TouchControls()
     @Environment(\.dismiss) private var dismiss
     @State private var touch = WorldTouch()
+    @State private var editingLayout = false
+    @AppStorage("lookSensitivity") private var sensitivity = 1.0
     @State private var chatOpen = false
     @State private var paused = false
     @State private var draft = ""
     @FocusState private var typing: Bool
 
-    private let lookSpeed: Float = 0.3
+    private var lookSpeed: Float { Float(0.3 * sensitivity) }
 
     var body: some View {
         GeometryReader { geo in
@@ -393,6 +395,7 @@ struct GameView: View {
         } message: {
             Text(engine.disconnectReason ?? "")
         }
+        .fullScreenCover(isPresented: $editingLayout) { LayoutEditor() }
         .alert("Server rules", isPresented: Binding(get: { engine.codeOfConduct != nil }, set: { _ in })) {
             Button("Accept") { engine.acceptCodeOfConduct() }
             Button("Leave", role: .cancel) {
@@ -405,40 +408,12 @@ struct GameView: View {
     }
 
     private func hud(in geo: GeometryProxy) -> some View {
-        let w = geo.size.width
-        let h = geo.size.height
         let side = max(geo.safeAreaInsets.leading, 20) + 8
-        let sideR = max(geo.safeAreaInsets.trailing, 20) + 8
         return ZStack {
-            // Top: chat (left) and pause (right).
-            Button { chatOpen = true } label: {
-                Image(systemName: "text.bubble").font(.system(size: 20, weight: .semibold)).frame(width: 46, height: 46)
-                    .modifier(ControlButtonStyle())
-            }
-            .accessibilityLabel("Chat")
-            .position(x: side + 23, y: 34)
-
-            Button { paused = true } label: {
-                Image(systemName: "pause.fill").font(.system(size: 18, weight: .bold)).frame(width: 46, height: 46)
-                    .modifier(ControlButtonStyle())
-            }
-            .accessibilityLabel("Pause")
-            .position(x: w - sideR - 23, y: 34)
-
             ChatFeed(lines: engine.lines)
-                .position(x: side + 220, y: h - 210)
-
-            DPad(controls: controls)
-                .position(x: side + 85, y: h - 100)
-
-            JumpButton(controls: controls)
-                .position(x: w - sideR - 60, y: h - 90)
-
-            VStack(spacing: 4) {
-                StatusBars(health: engine.health, food: engine.food)
-                Hotbar(engine: engine) { engine.openInventory() }
-            }
-            .position(x: w / 2 + 24, y: h - 50)
+                .position(x: side + 220, y: geo.size.height - 210)
+            ControlsOverlay(controls: controls, engine: engine,
+                            actions: ControlActions(openChat: { chatOpen = true }, pause: { paused = true }))
         }
     }
 
@@ -511,6 +486,7 @@ struct GameView: View {
             VStack(spacing: 10) {
                 Text("Game paused").font(.system(size: 28, weight: .bold)).foregroundStyle(.white).padding(.bottom, 6)
                 menuButton("Back to game", prominent: true) { paused = false }
+                menuButton("Edit controls") { editingLayout = true }
                 menuButton("Disconnect") { leave() }
             }
         }

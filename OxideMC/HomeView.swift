@@ -11,6 +11,8 @@ struct HomeView: View {
     @State private var activeServer: Server?
     @State private var inChat = false
     @State private var problem: String?
+    @State private var menuOpen = false
+    @State private var page: MenuPage?
 
     private var offlineNameValid: Bool {
         let n = offlineName
@@ -32,6 +34,13 @@ struct HomeView: View {
         }
         .navigationTitle("OxideMC")
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { menuOpen = true }
+                } label: {
+                    Label("Menu", systemImage: "line.3.horizontal")
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     showingAdd = true
@@ -41,6 +50,8 @@ struct HomeView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { BottomAdBar() }
+        .overlay { SideMenu(open: $menuOpen) { page = $0 } }
+        .sheet(item: $page) { MenuPageSheet(page: $0) }
         .sheet(isPresented: $showingAdd) {
             ServerEditor(server: nil) { store.servers.append($0) }
         }

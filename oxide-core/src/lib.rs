@@ -90,10 +90,28 @@ enum Command {
     Drop {
         all: bool,
     },
+    /// Field of view (degrees) and how many chunks to ask the server for.
+    Settings {
+        fov: f32,
+        view_distance: u8,
+    },
     /// Where OxideMC keeps downloaded game files (the app's own folder).
     SetDataDir {
         path: String,
     },
+}
+
+/// Player settings the engine needs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Settings {
+    pub fov: f32,
+    pub view_distance: u8,
+}
+
+static SETTINGS: Mutex<Settings> = Mutex::new(Settings { fov: 70.0, view_distance: 8 });
+
+pub(crate) fn settings() -> Settings {
+    SETTINGS.lock().map(|s| *s).unwrap_or(Settings { fov: 70.0, view_distance: 8 })
 }
 
 static EVENTS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
@@ -249,6 +267,12 @@ fn handle(command: Command) {
                 g.drop_held(all);
             }
         }
+        Command::Settings { fov, view_distance } => {
+            if let Ok(mut s) = SETTINGS.lock() {
+                s.fov = fov.clamp(30.0, 110.0);
+                s.view_distance = view_distance.clamp(2, 32);
+            }
+        }
         Command::SetDataDir { path } => {
             assets::set_data_dir(path.into());
             // Already downloaded on an earlier sign-in: load it now.
@@ -396,7 +420,7 @@ pub unsafe extern "C" fn oxide_camera(aspect: f32, matrix: *mut f32, eye: *mut f
     if !p.placed {
         return 0;
     }
-    let m = world::player::view_projection(p.yaw, p.pitch, 70.0, aspect.max(0.1), 0.05, 512.0);
+    let m = world::player::view_projection(p.yaw, p.pitch, settings().fov, aspect.max(0.1), 0.05, 512.0);
     std::ptr::copy_nonoverlapping(m.as_ptr(), matrix, 16);
     let e = p.eye_position(partial);
     std::ptr::copy_nonoverlapping(e.as_ptr(), eye, 3);

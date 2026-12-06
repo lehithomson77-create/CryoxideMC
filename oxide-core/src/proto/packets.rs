@@ -61,10 +61,10 @@ pub fn login_cookie_response(key: &str) -> Vec<u8> {
 
 /// `client_information`: language, view distance, chat shown with colours,
 /// every skin layer, right hand, no text filtering, listed, all particles.
-pub fn client_information(id: i32) -> Vec<u8> {
+pub fn client_information(id: i32, view_distance: u8) -> Vec<u8> {
     let mut b = packet(id);
     write_string(&mut b, "en_us");
-    b.push(8);
+    b.push(view_distance.clamp(2, 32));
     write_varint(&mut b, 0);
     write_bool(&mut b, true);
     b.push(0x7F);

@@ -37,7 +37,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let vertexSize = 20
 
     static let sky = SIMD4<Float>(0.53, 0.74, 0.95, 1)
-    static let renderDistance: Double = 8 * 16
+    /// How far to draw, in blocks (the render distance setting, in chunks).
+    static var renderDistance: Double {
+        let chunks = UserDefaults.standard.integer(forKey: "renderDistance")
+        return Double(chunks == 0 ? 8 : chunks) * 16
+    }
 
     init?(view: MTKView) {
         guard let device = view.device ?? MTLCreateSystemDefaultDevice(),
