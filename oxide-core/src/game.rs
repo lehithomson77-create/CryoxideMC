@@ -705,6 +705,23 @@ impl Game {
         }
     }
 
+    /// Sets (or clears) what's written on a sign, and redraws it.
+    pub fn set_text(&self, x: i32, y: i32, z: i32, lines: Option<[String; 4]>) {
+        let min_y = {
+            let Ok(mut w) = self.world.lock() else { return };
+            match lines {
+                Some(l) => {
+                    w.texts.insert((x, y, z), l);
+                }
+                None => {
+                    w.texts.remove(&(x, y, z));
+                }
+            }
+            w.min_y
+        };
+        self.mark(x >> 4, ((y - min_y) >> 4) as usize, z >> 4);
+    }
+
     /// A new dimension: empty world, forget all meshes, wait to be placed.
     pub fn reset(&self, min_y: i32, height: i32) {
         if let Ok(mut w) = self.world.lock() {

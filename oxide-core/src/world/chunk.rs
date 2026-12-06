@@ -82,6 +82,8 @@ pub struct World {
     pub chunks: HashMap<(i32, i32), Chunk>,
     pub min_y: i32,
     pub height: i32,
+    /// What's written on signs, by position (four lines).
+    pub texts: HashMap<(i32, i32, i32), [String; 4]>,
 }
 
 #[inline]
@@ -92,6 +94,7 @@ pub fn section_index(x: usize, y: usize, z: usize) -> usize {
 impl World {
     pub fn new(min_y: i32, height: i32) -> Self {
         World {
+            texts: HashMap::new(),
             chunks: HashMap::new(),
             min_y,
             height,

@@ -398,6 +398,7 @@ struct GameView: View {
                 if chatOpen { chatPanel }
                 if paused { pauseMenu }
                 if let message = engine.deathMessage { deathScreen(message) }
+                if let edit = engine.signEdit { SignEditor(edit: edit) { engine.setSignText($0) } }
             }
         }
         .ignoresSafeArea()
@@ -649,5 +650,41 @@ struct NameTags: View {
                   let name = d["name"] as? String else { return nil }
             return Tag(id: i, x: x, y: y, name: name)
         }
+    }
+}
+
+
+/// Writing on a sign: four short lines.
+struct SignEditor: View {
+    @State var edit: SignEdit
+    let done: (SignEdit) -> Void
+    @FocusState private var line: Int?
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.5).ignoresSafeArea()
+            VStack(spacing: 14) {
+                Text("Edit sign").font(.headline).foregroundStyle(.white)
+                VStack(spacing: 6) {
+                    ForEach(0..<4, id: \.self) { i in
+                        TextField("", text: Binding(get: { edit.lines[i] }, set: { edit.lines[i] = String($0.prefix(24)) }))
+                            .multilineTextAlignment(.center)
+                            .font(.system(size: 18, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.black)
+                            .focused($line, equals: i)
+                            .submitLabel(i < 3 ? .next : .done)
+                            .onSubmit { if i < 3 { line = i + 1 } else { done(edit) } }
+                            .accessibilityLabel("Line \(i + 1)")
+                    }
+                }
+                .padding(.vertical, 14)
+                .padding(.horizontal, 20)
+                .frame(width: 320)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color(red: 0.72, green: 0.56, blue: 0.35)))
+                Button { done(edit) } label: { Text("Done").font(.headline).frame(width: 200, height: 40) }
+                    .buttonStyle(.borderedProminent).tint(Color(white: 0.35))
+            }
+        }
+        .onAppear { line = 0 }
     }
 }

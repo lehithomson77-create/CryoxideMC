@@ -187,7 +187,7 @@ fn turn_y(v: [f32; 3], steps: u16) -> [f32; 3] {
     v
 }
 
-fn place(p: [f32; 3], x: u16, y: u16) -> [f32; 3] {
+pub fn place(p: [f32; 3], x: u16, y: u16) -> [f32; 3] {
     let c = [p[0] - 8.0, p[1] - 8.0, p[2] - 8.0];
     let r = turn_y(turn_x(c, x / 90), y / 90);
     [r[0] + 8.0, r[1] + 8.0, r[2] + 8.0]
@@ -354,6 +354,43 @@ pub struct ModelSet {
     pub lava: u16,
     /// Mob models by entity type name.
     pub mobs: std::collections::HashMap<String, Arc<super::mobs::MobModel>>,
+    /// Sign lettering: for each character code below 128, its atlas slot
+    /// and how far the next letter starts (font pixels).
+    pub glyphs: Vec<(u16, f32)>,
+}
+
+/// The quarter turn (0, 90, 180, 270) a model takes for a facing: models
+/// face north before turning.
+pub fn facing_turn(facing: Option<&str>) -> u16 {
+    match facing {
+        Some("east") => 90,
+        Some("south") => 180,
+        Some("west") => 270,
+        _ => 0,
+    }
+}
+
+/// A standing block's 16-step rotation, to the nearest quarter turn.
+pub fn rotation_turn(rotation: Option<&str>) -> u16 {
+    let r = rotation.and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+    (((r + 2) / 4) % 4) * 90
+}
+
+/// Where a sign's writing goes: (turn, the front's z, the middle of the
+/// lines' height), in model pixels before turning (writing faces south).
+pub fn sign_frame(name: &str, props: &[(&str, &str)]) -> Option<(u16, f32, f32)> {
+    let prop = |k: &str| props.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+    if name.ends_with("_wall_hanging_sign") {
+        Some(((facing_turn(prop("facing")) + 180) % 360, 9.0, 5.0))
+    } else if name.ends_with("_hanging_sign") {
+        Some((rotation_turn(prop("rotation")), 9.0, 5.0))
+    } else if name.ends_with("_wall_sign") {
+        Some(((facing_turn(prop("facing")) + 180) % 360, 1.5, 8.5))
+    } else if name.ends_with("_sign") {
+        Some((rotation_turn(prop("rotation")), 8.75, 13.0))
+    } else {
+        None
+    }
 }
 
 impl ModelSet {

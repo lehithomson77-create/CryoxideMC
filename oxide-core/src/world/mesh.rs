@@ -35,7 +35,72 @@ pub fn tint_colour(state: u16) -> [u8; 3] {
         "attached_melon_stem" | "attached_pumpkin_stem" | "melon_stem" | "pumpkin_stem" => [160, 170, 40],
         n if n.ends_with("_leaves") && !n.starts_with("cherry") && !n.starts_with("azalea") && !n.starts_with("flowering") && !n.starts_with("pale") => [72, 181, 24],
         "vine" => [72, 181, 24],
+        n if n.ends_with("_banner") => dye_colour(n.trim_end_matches("_banner").trim_end_matches("_wall")),
         _ => [255, 255, 255],
+    }
+}
+
+/// The colours dyes give (banners).
+pub fn dye_colour(dye: &str) -> [u8; 3] {
+    let hex: u32 = match dye {
+        "white" => 0xF9FFFE,
+        "orange" => 0xF9801D,
+        "magenta" => 0xC74EBD,
+        "light_blue" => 0x3AB3DA,
+        "yellow" => 0xFED83D,
+        "lime" => 0x80C71F,
+        "pink" => 0xF38BAA,
+        "gray" => 0x474F52,
+        "light_gray" => 0x9D9D97,
+        "cyan" => 0x169C9C,
+        "purple" => 0x8932B8,
+        "blue" => 0x3C44AA,
+        "brown" => 0x835432,
+        "green" => 0x5E7C16,
+        "red" => 0xB02E26,
+        "black" => 0x1D1D21,
+        _ => 0xFFFFFF,
+    };
+    [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
+}
+
+/// The writing on a sign, as quads in front of its board.
+fn sign_text(mesh: &mut Vec<Vertex>, indices: &mut Vec<u32>, state: u16, lines: &[String; 4], at: [f32; 3], light: [u8; 4], models: &ModelSet) {
+    if models.glyphs.len() < 128 {
+        return;
+    }
+    let name = super::blocks::BLOCKS[block_index(state as u32)].name;
+    let props = super::block::state_props(state as u32);
+    let Some((turn, front, middle)) = super::model::sign_frame(name, &props) else { return };
+    // Font pixels to model pixels, as the game sizes sign writing.
+    let k = 16.0 / 144.0;
+    let z = front + 0.05;
+    let color = [16, 16, 16, 255];
+    for (row, line) in lines.iter().enumerate() {
+        let glyph = |c: char| models.glyphs[if (c as u32) < 128 { c as usize } else { '?' as usize }];
+        let width: f32 = line.chars().map(|c| glyph(c).1).sum::<f32>() - 1.0;
+        let top = middle + 20.0 * k - row as f32 * 10.0 * k;
+        let mut x = 8.0 - width.max(0.0) * k / 2.0;
+        for c in line.chars().take(40) {
+            let (slot, advance) = glyph(c);
+            if c != ' ' {
+                let (x1, x2, y1, y2) = (x, x + 8.0 * k, top - 8.0 * k, top);
+                let corners = [[x1, y2, z], [x2, y2, z], [x2, y1, z], [x1, y1, z]];
+                let uvs = [[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]];
+                let start = mesh.len() as u32;
+                for i in 0..4 {
+                    let p = super::model::place(corners[i], 0, turn);
+                    mesh.push(Vertex {
+                        pos: [at[0] + p[0] / 16.0, at[1] + p[1] / 16.0, at[2] + p[2] / 16.0],
+                        uv: atlas_uv(models.atlas.uv(slot, uvs[i][0], uvs[i][1])),
+                        color,
+                        light,
+                    });
+                }
+                indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+            }
+            x += advance * k;
+        }
     }
 }
 
@@ -282,6 +347,10 @@ fn build_textured(world: &World, cx: i32, sy: usize, cz: i32, models: &ModelSet)
                         mesh.indices.extend_from_slice(&quad);
                     }
                 }
+                if let Some(lines) = world.texts.get(&(base_x + x, base_y + y, base_z + z)) {
+                    let at = [x as f32, y as f32, z as f32];
+                    sign_text(&mut mesh.vertices, &mut mesh.indices, state, lines, at, own_light, models);
+                }
             }
         }
     }
@@ -467,7 +536,7 @@ mod tests {
         let mut full = vec![false; n];
         quads[1] = baked;
         full[1] = true;
-        let set = ModelSet { atlas, quads, full_opaque: full, translucent: vec![false; n], water: 2, lava: 3, mobs: Default::default() };
+        let set = ModelSet { atlas, quads, full_opaque: full, translucent: vec![false; n], water: 2, lava: 3, mobs: Default::default(), glyphs: Vec::new() };
         let w = world_with(&[(3, 3, 3, 1), (4, 3, 3, 1)]);
         let m = build_section(&w, 0, 0, 0, Some(&set));
         assert_eq!(m.vertices.len(), 40);

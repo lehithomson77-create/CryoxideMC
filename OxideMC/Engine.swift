@@ -81,6 +81,8 @@ final class Engine: ObservableObject {
     @Published var health: Float = 20
     /// Set while the death screen shows.
     @Published var deathMessage: String?
+    /// A sign being written on.
+    @Published var signEdit: SignEdit?
     @Published var armor = 0
     @Published var food = 20
     @Published var heldSlot = 0
@@ -288,6 +290,11 @@ final class Engine: ObservableObject {
         send(["cmd": "settings", "fov": fov == 0 ? 70 : fov, "view_distance": dist == 0 ? 8 : dist])
     }
 
+    func setSignText(_ edit: SignEdit) {
+        signEdit = nil
+        send(["cmd": "sign_text", "x": edit.x, "y": edit.y, "z": edit.z, "lines": edit.lines])
+    }
+
     func respawn() {
         deathMessage = nil
         send(["cmd": "respawn"])
@@ -370,6 +377,10 @@ final class Engine: ObservableObject {
         case "health":
             health = (event["health"] as? NSNumber)?.floatValue ?? health
             food = (event["food"] as? NSNumber)?.intValue ?? food
+        case "edit_sign":
+            let lines = (event["lines"] as? [String] ?? []) + Array(repeating: "", count: 4)
+            signEdit = SignEdit(x: (event["x"] as? NSNumber)?.intValue ?? 0, y: (event["y"] as? NSNumber)?.intValue ?? 0,
+                                z: (event["z"] as? NSNumber)?.intValue ?? 0, lines: Array(lines.prefix(4)))
         case "died":
             inventoryOpen = false
             deathMessage = text("message")
@@ -446,4 +457,13 @@ final class Engine: ObservableObject {
             break
         }
     }
+}
+
+
+/// A sign's position and its four lines.
+struct SignEdit: Equatable {
+    let x: Int
+    let y: Int
+    let z: Int
+    var lines: [String]
 }

@@ -889,6 +889,45 @@ impl<'z> Builder<'z> {
         (slot, w as f32 * scale, h as f32 * scale)
     }
 
+    /// The game's letters (`font/ascii`), one tile each, for sign writing:
+    /// (slot, advance in font pixels) for each code below 128.
+    fn glyphs(&mut self) -> Vec<(u16, f32)> {
+        let Some(img) = self.zip.read("assets/minecraft/textures/font/ascii.png").and_then(|d| decode_png(&d).ok()) else { return Vec::new() };
+        let k = (img.width / 128).max(1);
+        let mut out = vec![(1u16, 6.0f32); 128];
+        for c in 32..127u32 {
+            let (gx, gy) = ((c % 16) * 8, (c / 16) * 8);
+            let mut tile = [0u8; 1024];
+            let mut right = 0;
+            for y in 0..8u32 {
+                for x in 0..8u32 {
+                    let (sx, sy) = ((gx + x) * k, (gy + y) * k);
+                    if sx >= img.width || sy >= img.height {
+                        continue;
+                    }
+                    let si = ((sy * img.width + sx) * 4) as usize;
+                    if img.rgba[si + 3] > 0 {
+                        right = right.max(x + 1);
+                        // Twice the size, white: the vertex colour inks it.
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let di = (((y * 2 + dy) * 16 + x * 2 + dx) * 4) as usize;
+                            tile[di..di + 4].copy_from_slice(&[255, 255, 255, 255]);
+                        }
+                    }
+                }
+            }
+            if self.tiles.len() >= u16::MAX as usize {
+                break;
+            }
+            self.tiles.push(tile);
+            self.tile_alpha.push(Alpha::Cutout);
+            let slot = (self.tiles.len() - 1) as u16;
+            let advance = if c == 32 { 4.0 } else { right as f32 + 1.0 };
+            out[c as usize] = (slot, advance);
+        }
+        out
+    }
+
     /// A face showing part of an entity texture.
     fn skin(&mut self, texture: &str, x: u32, y: u32, w: u32, h: u32, rotation: u16) -> Option<FaceDef> {
         let (slot, u, v) = self.region(texture, x, y, w, h);
@@ -996,8 +1035,35 @@ impl<'z> Builder<'z> {
             ]);
             return Some((vec![lid, base], 0));
         }
-        let wood = name.strip_suffix("_wall_sign").or_else(|| name.strip_suffix("_sign")).filter(|_| !name.contains("hanging"));
-        if let Some(wood) = wood {
+        if let Some((turn, _, _)) = model::sign_frame(name, props) {
+            let hanging = name.contains("hanging");
+            let wood = name
+                .trim_end_matches("_wall_hanging_sign")
+                .trim_end_matches("_hanging_sign")
+                .trim_end_matches("_wall_sign")
+                .trim_end_matches("_sign");
+            if hanging {
+                let t = format!("entity/signs/hanging/{wood}");
+                let t = t.as_str();
+                let front = self.skin(t, 2, 14, 14, 10, 0);
+                let back = self.skin(t, 18, 14, 14, 10, 0);
+                let edge = self.skin(t, 0, 14, 2, 10, 0);
+                let top = self.skin(t, 2, 12, 14, 2, 0);
+                let board = hand_box([1.0, 0.0, 7.0], [15.0, 10.0, 9.0], [top.clone(), top, back, front, edge.clone(), edge]);
+                let mut parts = vec![board];
+                if name.ends_with("_wall_hanging_sign") {
+                    let bar_top = self.skin(t, 4, 0, 16, 4, 0);
+                    let bar_side = self.skin(t, 4, 4, 16, 2, 0);
+                    let bar_end = self.skin(t, 0, 4, 4, 2, 0);
+                    parts.push(hand_box([0.0, 14.0, 4.0], [16.0, 16.0, 12.0], [bar_top.clone(), bar_top, bar_side.clone(), bar_side, bar_end.clone(), bar_end]));
+                }
+                // The chains it hangs from.
+                let chain = self.skin(t, 0, 6, 3, 6, 0);
+                for x in [3.0, 11.5] {
+                    parts.push(hand_box([x, 10.0, 8.0], [x + 1.5, 16.0, 8.0], [None, None, chain.clone(), chain.clone(), None, None]));
+                }
+                return Some((parts, turn));
+            }
             let t = format!("entity/signs/{wood}");
             let t = t.as_str();
             let front = self.skin(t, 2, 2, 24, 12, 0);
@@ -1005,17 +1071,68 @@ impl<'z> Builder<'z> {
             let edge = self.skin(t, 0, 2, 2, 12, 0);
             let top = self.skin(t, 2, 0, 24, 2, 0);
             if name.ends_with("_wall_sign") {
-                // On the wall behind it, facing out.
-                let board = hand_box([0.0, 4.5, 14.5], [16.0, 12.5, 16.0], [top.clone(), top, back, front, edge.clone(), edge]);
-                return Some((vec![board], (turn(prop("facing")) + 180) % 360));
+                // Against the wall behind it (north before turning), writing
+                // facing out.
+                let board = hand_box([0.0, 4.5, 0.0], [16.0, 12.5, 1.5], [top.clone(), top, back, front, edge.clone(), edge]);
+                return Some((vec![board], turn));
             }
             let stick_side = self.skin(t, 0, 16, 2, 14, 0);
             let stick = hand_box([7.25, 0.0, 7.25], [8.75, 9.5, 8.75], [None, None, stick_side.clone(), stick_side.clone(), stick_side.clone(), stick_side]);
             let board = hand_box([0.0, 9.0, 7.25], [16.0, 17.0, 8.75], [top.clone(), top, back, front, edge.clone(), edge]);
-            // 16 directions: the nearest quarter turn.
-            let r = prop("rotation").and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
-            let y = (((r + 2) / 4) % 4) * 90;
-            return Some((vec![stick, board], (y + 180) % 360));
+            return Some((vec![stick, board], turn));
+        }
+        if let Some(colour) = name.strip_suffix("_wall_banner").or_else(|| name.strip_suffix("_banner")) {
+            let _ = colour;
+            let t = if self.zip.has("assets/minecraft/textures/entity/banner_base.png") { "entity/banner_base" } else { "entity/banner/base" };
+            let tinted = |f: Option<FaceDef>| f.map(|f| FaceDef { tint: true, ..f });
+            let flag_front = tinted(self.skin(t, 1, 1, 20, 40, 0));
+            let flag_back = tinted(self.skin(t, 22, 1, 20, 40, 0));
+            let flag_side = tinted(self.skin(t, 0, 1, 1, 40, 0));
+            let flag_top = tinted(self.skin(t, 1, 0, 20, 1, 0));
+            let bar_front = self.skin(t, 2, 44, 20, 2, 0);
+            let bar_top = self.skin(t, 2, 42, 20, 2, 0);
+            let bar_end = self.skin(t, 0, 44, 2, 2, 0);
+            let k = 2.0 / 3.0;
+            if name.ends_with("_wall_banner") {
+                // Hanging on the wall behind it (north before turning).
+                let bar = hand_box([1.33, 14.0, 0.0], [14.67, 14.0 + 2.0 * k, 2.0 * k], [bar_top.clone(), bar_top, bar_front.clone(), bar_front, bar_end.clone(), bar_end]);
+                let flag = hand_box([1.33, 14.0 - 40.0 * k, 1.33], [14.67, 14.0, 1.33 + k], [flag_top.clone(), flag_top, flag_back, flag_front, flag_side.clone(), flag_side]);
+                return Some((vec![bar, flag], (model::facing_turn(prop("facing")) + 180) % 360));
+            }
+            let pole_side = self.skin(t, 44, 2, 2, 42, 0);
+            let pole = hand_box([7.33, 0.0, 7.33], [8.67, 42.0 * k, 8.67], [None, self.skin(t, 46, 0, 2, 2, 0), pole_side.clone(), pole_side.clone(), pole_side.clone(), pole_side]);
+            let top = 42.0 * k;
+            let bar = hand_box([1.33, top - 2.0 * k, 7.33], [14.67, top, 8.67], [bar_top.clone(), bar_top, bar_front.clone(), bar_front, bar_end.clone(), bar_end]);
+            let flag = hand_box([1.33, top - 2.0 * k - 40.0 * k, 8.67], [14.67, top - 2.0 * k, 8.67 + k], [flag_top.clone(), flag_top, flag_back, flag_front, flag_side.clone(), flag_side]);
+            return Some((vec![pole, bar, flag], model::rotation_turn(prop("rotation"))));
+        }
+        let skull = name.strip_suffix("_wall_skull").or_else(|| name.strip_suffix("_wall_head")).or_else(|| name.strip_suffix("_skull")).or_else(|| name.strip_suffix("_head"));
+        if let Some(kind) = skull {
+            let t = match kind {
+                "skeleton" => "entity/skeleton/skeleton",
+                "wither_skeleton" => "entity/skeleton/wither_skeleton",
+                "zombie" => "entity/zombie/zombie",
+                "creeper" => "entity/creeper/creeper",
+                "player" => "entity/player/wide/steve",
+                _ => return None,
+            };
+            // The head box of the mob's own texture, face to the south
+            // (rotation 0, like signs).
+            let faces = [
+                self.skin(t, 16, 0, 8, 8, 0),
+                self.skin(t, 8, 0, 8, 8, 0),
+                self.skin(t, 24, 8, 8, 8, 0),
+                self.skin(t, 8, 8, 8, 8, 0),
+                self.skin(t, 0, 8, 8, 8, 0),
+                self.skin(t, 16, 8, 8, 8, 0),
+            ];
+            if name.contains("_wall_") {
+                // On the wall behind it (north before turning).
+                let head = hand_box([4.0, 4.0, 0.0], [12.0, 12.0, 8.0], faces);
+                return Some((vec![head], (model::facing_turn(prop("facing")) + 180) % 360));
+            }
+            let head = hand_box([4.0, 0.0, 4.0], [12.0, 8.0, 12.0], faces);
+            return Some((vec![head], model::rotation_turn(prop("rotation"))));
         }
         None
     }
@@ -1154,6 +1271,7 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas, ItemAtlas), String> {
         }
         mobs.insert(name.to_string(), Arc::new(crate::world::mobs::MobModel { parts }));
     }
+    let glyphs = b.glyphs();
     let rows = (b.tiles.len() as u32).div_ceil(ATLAS_COLUMNS).max(1);
     b.atlas.height = rows * 16;
     let atlas = b.atlas;
@@ -1183,7 +1301,7 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas, ItemAtlas), String> {
         }
     }
     Ok((
-        ModelSet { atlas, quads, full_opaque, translucent, water, lava, mobs },
+        ModelSet { atlas, quads, full_opaque, translucent, water, lava, mobs, glyphs },
         Atlas { width: atlas.width, height: atlas.height, pixels },
         item_atlas,
     ))

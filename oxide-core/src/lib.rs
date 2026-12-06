@@ -49,6 +49,8 @@ pub enum Event {
     Health { health: f32, food: i32 },
     /// The player died: show the death screen.
     Died { message: String },
+    /// Write on the sign just placed (or tapped).
+    EditSign { x: i32, y: i32, z: i32, lines: Vec<String> },
     HeldSlot { slot: i32 },
     /// What's in the inventory and any open container.
     Inventory {
@@ -126,6 +128,13 @@ enum Command {
     CloseWindow,
     /// Come back after dying.
     Respawn,
+    /// The words for a sign.
+    SignText {
+        x: i32,
+        y: i32,
+        z: i32,
+        lines: Vec<String>,
+    },
     /// Open (or create) a singleplayer world.
     Singleplayer {
         name: String,
@@ -392,6 +401,7 @@ fn handle(command: Command) {
                 g.close_window();
             }
         }
+        Command::SignText { x, y, z, lines } => local::sign_text(x, y, z, lines),
         Command::Respawn => {
             if let Some(g) = current_game() {
                 g.send(&proto::packets::client_command(0));

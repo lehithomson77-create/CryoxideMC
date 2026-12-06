@@ -281,6 +281,8 @@ pub struct LocalWorld {
     mobs: Mutex<HashMap<i32, Mob>>,
     drops: Mutex<HashMap<i32, Dropped>>,
     containers: Mutex<HashMap<(i32, i32, i32), Container>>,
+    /// What's written on signs.
+    signs: Mutex<HashMap<(i32, i32, i32), [String; 4]>>,
     /// The container whose window is open.
     open_box: Mutex<Option<(i32, i32, i32)>>,
     next_id: AtomicI32,
@@ -326,6 +328,12 @@ impl LocalWorld {
                         out.push_str(&format!("slot {bx} {by} {bz} {i} {} {} {}\n", s.item_name(), s.count, s.damage));
                     }
                 }
+            }
+        }
+        if let Ok(signs) = self.signs.lock() {
+            for ((bx, by, bz), lines) in signs.iter() {
+                let text: Vec<String> = lines.iter().map(|l| escape(l)).collect();
+                out.push_str(&format!("sign {bx} {by} {bz} {}\n", text.join("\u{1f}")));
             }
         }
         if let Ok(edits) = self.edits.lock() {
@@ -659,6 +667,7 @@ impl LocalWorld {
         game.set_block(x, y, z, 0);
         self.record(x, y, z, 0);
         self.spill(game, x, y, z);
+        self.forget_sign(game, x, y, z);
         // Beds, doors and tall plants go in one piece.
         let mut drop_state = state;
         if let Some((ox, oy, oz)) = partner(state, x, y, z) {
@@ -798,6 +807,9 @@ impl LocalWorld {
                 }
                 game.server_block(x, y, z, state);
                 self.record(x, y, z, state);
+                if name_of(state).ends_with("_sign") {
+                    emit(Event::EditSign { x, y, z, lines: vec![String::new(); 4] });
+                }
                 if let Some(((sx, sy, sz), s2)) = second {
                     game.server_block(sx, sy, sz, s2);
                     self.record(sx, sy, sz, s2);
@@ -851,6 +863,11 @@ impl LocalWorld {
             self.sleep(game, x, y, z);
             return true;
         }
+        if name.ends_with("_sign") && game.held_item().map_or(true, |i| !i.ends_with("_sign")) {
+            let lines = self.signs.lock().ok().and_then(|s| s.get(&(x, y, z)).cloned()).unwrap_or_default();
+            emit(Event::EditSign { x, y, z, lines: lines.to_vec() });
+            return true;
+        }
         let toggles = (name.ends_with("_door") || name.ends_with("_trapdoor") || name.ends_with("_fence_gate")) && !name.starts_with("iron_");
         if toggles {
             let open = prop(state, "open") == Some("true");
@@ -899,6 +916,13 @@ impl LocalWorld {
             return true;
         }
         false
+    }
+
+    fn forget_sign(&self, game: &Game, x: i32, y: i32, z: i32) {
+        if self.signs.lock().ok().and_then(|mut s| s.remove(&(x, y, z))).is_some() {
+            game.set_text(x, y, z, None);
+            self.dirty.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Tapping a bed: it becomes the place to come back to, and at night
@@ -1824,6 +1848,7 @@ impl LocalWorld {
             game.set_block(x, y, z, 0);
             self.record(x, y, z, 0);
             self.spill(game, x, y, z);
+            self.forget_sign(game, x, y, z);
         }
     }
 }
@@ -1916,7 +1941,9 @@ fn weapon_damage(item: &str) -> f32 {
 
 /// The state a block item places as, facing the right way where it matters.
 fn placed_state(item: &str, face: Dir, cursor_y: f32, game: &Game) -> Option<u16> {
-    let yaw = game.player.lock().map(|p| p.yaw).unwrap_or(0.0);
+    let (yaw, pitch) = game.player.lock().map(|p| (p.yaw, p.pitch)).unwrap_or((0.0, 0.0));
+    // 16 steps, facing back at the player (signs, banners, heads).
+    let rotation = ((((yaw + 180.0) * 16.0 / 360.0) + 0.5).floor() as i32).rem_euclid(16).to_string();
     // The way the player looks, for stairs and furnaces.
     let facing = match (((yaw.rem_euclid(360.0) + 45.0) / 90.0) as i32) % 4 {
         0 => "south",
@@ -1957,7 +1984,59 @@ fn placed_state(item: &str, face: Dir, cursor_y: f32, game: &Game) -> Option<u16
             let top = face == Dir::Down || (face != Dir::Up && cursor_y > 0.5);
             state_of(n, &[("facing", facing), ("half", if top { "top" } else { "bottom" })])
         }
-        "furnace" | "chest" | "carved_pumpkin" | "jack_o_lantern" => state_of(item, &[("facing", opposite)]),
+        "furnace" | "blast_furnace" | "smoker" | "chest" | "trapped_chest" | "ender_chest" | "carved_pumpkin" | "jack_o_lantern" | "barrel"
+        | "dispenser" | "dropper" | "loom" | "stonecutter" | "lectern" | "beehive" | "bee_nest" => {
+            if matches!(item, "barrel" | "dispenser" | "dropper") && pitch.abs() > 45.0 {
+                state_of(item, &[("facing", if pitch > 0.0 { "up" } else { "down" })])
+            } else {
+                state_of(item, &[("facing", opposite)])
+            }
+        }
+        n if n.ends_with("_door") || n.ends_with("_bed") || n.ends_with("_fence_gate") => state_of(n, &[("facing", facing)]),
+        n if n.ends_with("_trapdoor") => {
+            let top = face == Dir::Down || (face != Dir::Up && cursor_y > 0.5);
+            state_of(n, &[("facing", opposite), ("half", if top { "top" } else { "bottom" })])
+        }
+        // Signs, banners and heads stand on the ground (turned to face the
+        // player) or go on the wall.
+        n if n.ends_with("_sign") || n.ends_with("_banner") || n.ends_with("_skull") || n.ends_with("_head") => {
+            let hanging = n.ends_with("_hanging_sign");
+            let side = match face {
+                Dir::North => Some("north"),
+                Dir::South => Some("south"),
+                Dir::West => Some("west"),
+                Dir::East => Some("east"),
+                _ => None,
+            };
+            match (face, side) {
+                (_, Some(f)) => {
+                    let wall = if hanging {
+                        n.replace("_hanging_sign", "_wall_hanging_sign")
+                    } else if let Some(w) = n.strip_suffix("_sign") {
+                        format!("{w}_wall_sign")
+                    } else if let Some(w) = n.strip_suffix("_banner") {
+                        format!("{w}_wall_banner")
+                    } else if let Some(w) = n.strip_suffix("_skull") {
+                        format!("{w}_wall_skull")
+                    } else {
+                        format!("{}_wall_head", n.trim_end_matches("_head"))
+                    };
+                    // A hanging sign on a wall runs along it.
+                    let f = if hanging {
+                        match f {
+                            "north" | "south" => "east",
+                            _ => "north",
+                        }
+                    } else {
+                        f
+                    };
+                    state_of(&wall, &[("facing", f)])
+                }
+                (Dir::Up, _) if !hanging => state_of(n, &[("rotation", &rotation)]),
+                (Dir::Down, _) if hanging => state_of(n, &[("rotation", &rotation)]),
+                _ => None,
+            }
+        }
         n => state_of(n, &[]),
     }
 }
@@ -2020,6 +2099,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
     let mut bed = None;
     let mut items: Vec<(usize, String, i32, i32)> = Vec::new();
     let mut boxes: HashMap<(i32, i32, i32), Container> = HashMap::new();
+    let mut signs: HashMap<(i32, i32, i32), [String; 4]> = HashMap::new();
     let mut edits = HashMap::new();
     for l in saved.lines() {
         if let Some(v) = l.strip_prefix("seed ") {
@@ -2062,6 +2142,17 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                     (c.burn, c.burn_total, c.cook, c.cook_total) = (n[0], n[1], n[2], n[3]);
                     boxes.insert((pos[0], pos[1], pos[2]), c);
                 }
+            }
+        } else if let Some(v) = l.strip_prefix("sign ") {
+            let mut parts = v.splitn(4, ' ');
+            let pos: Vec<i32> = (0..3).filter_map(|_| parts.next().and_then(|x| x.parse().ok())).collect();
+            if pos.len() == 3 {
+                let text: Vec<String> = parts.next().unwrap_or("").split('\u{1f}').map(unescape).collect();
+                let mut lines: [String; 4] = Default::default();
+                for (i, t) in text.into_iter().take(4).enumerate() {
+                    lines[i] = t;
+                }
+                signs.insert((pos[0], pos[1], pos[2]), lines);
             }
         } else if let Some(v) = l.strip_prefix("slot ") {
             let p: Vec<&str> = v.split_whitespace().collect();
@@ -2137,6 +2228,7 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
         mobs: Mutex::new(HashMap::new()),
         drops: Mutex::new(HashMap::new()),
         containers: Mutex::new(boxes),
+        signs: Mutex::new(signs),
         open_box: Mutex::new(None),
         next_id: AtomicI32::new(1_000_000),
         dice: Mutex::new(Dice(seed | 1)),
@@ -2262,6 +2354,14 @@ pub fn start(name: String, seed: Option<u64>, survival: bool) {
                 for ((x, y, z), s) in changes {
                     game.set_block(x, y, z, s);
                 }
+                let writing: Vec<((i32, i32, i32), [String; 4])> = world
+                    .signs
+                    .lock()
+                    .map(|s| s.iter().filter(|((x, _, z), _)| (x >> 4, z >> 4) == (*cx, *cz)).map(|(k, v)| (*k, v.clone())).collect())
+                    .unwrap_or_default();
+                for ((x, y, z), lines) in writing {
+                    game.set_text(x, y, z, Some(lines));
+                }
                 // Proper light: caves, overhangs, torches the player placed.
                 let light = game.world.lock().ok().map(|w| light::compute(&w, *cx, *cz));
                 if let Some(light) = light {
@@ -2319,6 +2419,50 @@ fn find_spawn(g: &crate::world::gen::chunk::Generator) -> (f64, f64, f64) {
         }
     }
     (spot.0 as f64 + 0.5, 100.0, spot.1 as f64 + 0.5)
+}
+
+fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\u{1f}', " ")
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(o) => out.push(o),
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The words the player wrote on a sign.
+pub fn sign_text(x: i32, y: i32, z: i32, lines: Vec<String>) {
+    let Some((world, game)) = LOCAL.lock().ok().and_then(|l| l.clone()) else { return };
+    let ok = game.world.lock().ok().and_then(|w| w.block(x, y, z)).map_or(false, |s| name_of(s).ends_with("_sign"));
+    if !ok {
+        return;
+    }
+    let mut out: [String; 4] = Default::default();
+    for (i, l) in lines.into_iter().take(4).enumerate() {
+        // About as much as fits across a sign.
+        out[i] = l.replace(['\n', '\u{1f}'], " ").chars().take(24).collect();
+    }
+    if out.iter().all(|l| l.trim().is_empty()) {
+        world.forget_sign(&game, x, y, z);
+        return;
+    }
+    if let Ok(mut s) = world.signs.lock() {
+        s.insert((x, y, z), out.clone());
+    }
+    game.set_text(x, y, z, Some(out));
+    world.dirty.store(true, Ordering::SeqCst);
 }
 
 /// Saves and closes the singleplayer world, if one is open.
