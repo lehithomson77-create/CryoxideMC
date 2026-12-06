@@ -464,7 +464,13 @@ fn handle(command: Command) {
                 g.close_window();
             }
         }
-        Command::SignText { x, y, z, lines } => local::sign_text(x, y, z, lines),
+        Command::SignText { x, y, z, lines } => {
+            if local::is_running() {
+                local::sign_text(x, y, z, lines);
+            } else if let Some(g) = current_game() {
+                g.send(&proto::packets::sign_update(x, y, z, g.sign_side(), &lines));
+            }
+        }
         Command::SetFriendsService { url } => friends::configure(url),
         Command::FriendsShare { share } => friends::set_share(share),
         Command::RefreshOxideFriends => friends::act("/state", serde_json::json!({})),

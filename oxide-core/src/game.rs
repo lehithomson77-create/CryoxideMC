@@ -43,6 +43,8 @@ pub struct Game {
     dirty: Mutex<HashSet<(i32, usize, i32)>>,
     pub meshes: Mutex<VecDeque<MeshOut>>,
     pub running: AtomicBool,
+    /// The sign side the server is waiting for (front or back).
+    sign_front: AtomicBool,
     pub last_tick: Mutex<Instant>,
     writer: Arc<Mutex<Writer>>,
     /// 0 survival, 1 creative, 2 adventure, 3 spectator.
@@ -77,6 +79,7 @@ pub struct Game {
 impl Game {
     pub fn new(writer: Arc<Mutex<Writer>>, min_y: i32, height: i32) -> Arc<Game> {
         Arc::new(Game {
+            sign_front: AtomicBool::new(true),
             world: Mutex::new(World::new(min_y, height)),
             player: Mutex::new(Player::default()),
             input: Mutex::new(Input::default()),
@@ -656,6 +659,7 @@ impl Game {
         let (min_y, count) = {
             let Ok(mut w) = self.world.lock() else { return };
             w.unload(cx, cz);
+            w.texts.retain(|&(x, _, z), _| (x >> 4, z >> 4) != (cx, cz));
             (w.min_y, w.section_count())
         };
         if let Ok(mut d) = self.dirty.lock() {
@@ -703,6 +707,15 @@ impl Game {
         if ly == 15 {
             self.mark(cx, sy + 1, cz);
         }
+    }
+
+    /// Which side of a sign the server opened the editor for.
+    pub fn set_sign_side(&self, front: bool) {
+        self.sign_front.store(front, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn sign_side(&self) -> bool {
+        self.sign_front.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Sets (or clears) what's written on a sign, and redraws it.

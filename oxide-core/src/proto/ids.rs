@@ -66,6 +66,7 @@ pub mod play_sb {
     pub const PLAYER_ACTION: i32 = 0x29;
     pub const USE_ITEM_ON: i32 = 0x42;
     pub const USE_ITEM: i32 = 0x43;
+    pub const SIGN_UPDATE: i32 = 0x3d;
     pub const CLIENT_COMMAND: i32 = 0x0c;
     pub const PUNCH: i32 = 0x2e;
     pub const CONTAINER_CLICK: i32 = 0x12;
@@ -102,6 +103,8 @@ pub mod play_cb {
     pub const SET_CURSOR_ITEM: i32 = 0x62;
     pub const SET_PLAYER_INVENTORY: i32 = 0x6e;
     pub const OPEN_SCREEN: i32 = 0x3c;
+    pub const OPEN_SIGN_EDITOR: i32 = 0x3d;
+    pub const BLOCK_ENTITY_DATA: i32 = 0x06;
     pub const CONTAINER_CLOSE: i32 = 0x11;
     pub const LIGHT_UPDATE: i32 = 0x31;
     pub const ADD_ENTITY: i32 = 0x01;

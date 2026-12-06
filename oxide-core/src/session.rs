@@ -458,8 +458,28 @@ impl Session {
                 play_cb::LEVEL_CHUNK_WITH_LIGHT => {
                     if let Some(game) = &self.game {
                         let count = game.world.lock().map(|w| w.section_count()).unwrap_or(24);
-                        let (cx, cz, sections, light) = crate::world::chunk::read_chunk_packet(&mut r, count)?;
+                        let (cx, cz, sections, light, signs) = crate::world::chunk::read_chunk_packet_with_signs(&mut r, count)?;
                         game.load_chunk(cx, cz, sections, light);
+                        for ((x, y, z), lines) in signs {
+                            game.set_text(x, y, z, Some(lines));
+                        }
+                    }
+                }
+                play_cb::BLOCK_ENTITY_DATA => {
+                    let (x, y, z) = crate::world::chunk::unpack_block_pos(r.i64()?);
+                    r.varint()?;
+                    let tag = crate::proto::nbt::read_network(&mut r)?;
+                    if let (Some(game), Some(lines)) = (&self.game, crate::world::chunk::sign_lines(&tag)) {
+                        game.set_text(x, y, z, Some(lines));
+                    }
+                }
+                play_cb::OPEN_SIGN_EDITOR => {
+                    let (x, y, z) = crate::world::chunk::unpack_block_pos(r.i64()?);
+                    let front = r.bool()?;
+                    if let Some(game) = &self.game {
+                        game.set_sign_side(front);
+                        let lines = game.world.lock().ok().and_then(|w| w.texts.get(&(x, y, z)).cloned()).unwrap_or_default();
+                        emit(Event::EditSign { x, y, z, lines: if front { lines.to_vec() } else { vec![String::new(); 4] } });
                     }
                 }
                 play_cb::FORGET_LEVEL_CHUNK => {

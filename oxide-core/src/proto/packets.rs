@@ -234,6 +234,18 @@ pub fn use_item(sequence: i32, yaw: f32, pitch: f32) -> Vec<u8> {
     b
 }
 
+/// `sign_update`: the words written on a sign.
+pub fn sign_update(x: i32, y: i32, z: i32, front: bool, lines: &[String]) -> Vec<u8> {
+    let mut b = packet(play_sb::SIGN_UPDATE);
+    block_pos(&mut b, x, y, z);
+    write_bool(&mut b, front);
+    for i in 0..4 {
+        let line: String = lines.get(i).map(|l| l.chars().take(384).collect()).unwrap_or_default();
+        write_string(&mut b, &line);
+    }
+    b
+}
+
 /// `client_command`: 0 respawn after dying.
 pub fn client_command(action: i32) -> Vec<u8> {
     let mut b = packet(play_sb::CLIENT_COMMAND);

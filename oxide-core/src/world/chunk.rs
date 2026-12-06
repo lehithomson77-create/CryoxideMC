@@ -281,6 +281,25 @@ pub fn read_sections(data: &[u8], count: usize) -> WireResult<Vec<Option<Section
 /// position and sections.
 /// A chunk packet: position, blocks, and light (None if unreadable).
 pub fn read_chunk_packet(r: &mut Reader, section_count: usize) -> WireResult<(i32, i32, Vec<Option<Section>>, Option<LightData>)> {
+    read_chunk_packet_with_signs(r, section_count).map(|(x, z, s, l, _)| (x, z, s, l))
+}
+
+/// What's written on a sign, from its block entity data (four lines).
+pub fn sign_lines(tag: &crate::proto::nbt::Tag) -> Option<[String; 4]> {
+    let messages = tag.get("front_text")?.get("messages")?.as_list();
+    let mut out: [String; 4] = Default::default();
+    for (i, m) in messages.iter().take(4).enumerate() {
+        out[i] = crate::proto::nbt::component_text(m);
+    }
+    Some(out)
+}
+
+/// A chunk packet, and the writing on its signs (block position, lines).
+#[allow(clippy::type_complexity)]
+pub fn read_chunk_packet_with_signs(
+    r: &mut Reader,
+    section_count: usize,
+) -> WireResult<(i32, i32, Vec<Option<Section>>, Option<LightData>, Vec<((i32, i32, i32), [String; 4])>)> {
     let x = r.i32()?;
     let z = r.i32()?;
     let heightmaps = r.varint()?;
@@ -298,21 +317,25 @@ pub fn read_chunk_packet(r: &mut Reader, section_count: usize) -> WireResult<(i3
     let data = r.byte_array()?;
     let sections = read_sections(data, section_count)?;
     // Block entities (chests, signs…): packed x/z, y, type, data.
+    let mut signs = Vec::new();
     let light = (|| -> WireResult<LightData> {
         let n = r.varint()?;
         if n < 0 || n as usize > r.remaining() {
             return Err(WireError("bad block entity count".into()));
         }
         for _ in 0..n {
-            r.u8()?;
-            r.i16()?;
+            let xz = r.u8()?;
+            let y = r.i16()?;
             r.varint()?;
-            crate::proto::nbt::read_network(r)?;
+            let tag = crate::proto::nbt::read_network(r)?;
+            if let Some(lines) = sign_lines(&tag) {
+                signs.push(((x * 16 + (xz >> 4) as i32, y as i32, z * 16 + (xz & 15) as i32), lines));
+            }
         }
         read_light(r, section_count + 2)
     })()
     .ok();
-    Ok((x, z, sections, light))
+    Ok((x, z, sections, light, signs))
 }
 
 /// A packed block position (x 26 bits, z 26 bits, y 12 bits).

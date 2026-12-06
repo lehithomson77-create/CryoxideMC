@@ -2593,6 +2593,11 @@ fn unescape(s: &str) -> String {
     out
 }
 
+/// A singleplayer world is open.
+pub fn is_running() -> bool {
+    LOCAL.lock().map(|l| l.is_some()).unwrap_or(false)
+}
+
 /// The words the player wrote on a sign.
 pub fn sign_text(x: i32, y: i32, z: i32, lines: Vec<String>) {
     let Some((world, game)) = LOCAL.lock().ok().and_then(|l| l.clone()) else { return };
