@@ -352,6 +352,8 @@ pub struct ModelSet {
     pub translucent: Vec<bool>,
     pub water: u16,
     pub lava: u16,
+    /// Mob models by entity type name.
+    pub mobs: std::collections::HashMap<String, Arc<super::mobs::MobModel>>,
 }
 
 impl ModelSet {

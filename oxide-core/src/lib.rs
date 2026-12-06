@@ -632,7 +632,8 @@ pub unsafe extern "C" fn oxide_entity_mesh(vertices: *mut *const u8) -> u32 {
     let partial = g.partial_tick();
     let Some(eye) = g.player.lock().ok().filter(|p| p.placed).map(|p| p.eye_position(partial)) else { return 0 };
     let (Ok(mut buf), Ok(world), Ok(es)) = (BUF.lock(), g.world.lock(), g.entities.lock()) else { return 0 };
-    es.mesh(&world, eye, partial, &mut buf);
+    let models = assets::current_models();
+    es.mesh(&world, eye, partial, models.as_deref(), &mut buf);
     if vertices.is_null() || buf.is_empty() {
         return 0;
     }

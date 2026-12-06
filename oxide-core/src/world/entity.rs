@@ -22,6 +22,9 @@ pub struct Entity {
     pub yaw: f32,
     pub pitch: f32,
     pub head_yaw: f32,
+    /// Walking animation: distance swung and how hard.
+    pub swing: f32,
+    pub amount: f32,
 }
 
 impl Entity {
@@ -295,7 +298,7 @@ impl Entities {
         if kind < 0 || kind as usize >= ENTITY_TYPES.len() {
             return Err(WireError("unknown entity type".into()));
         }
-        self.list.insert(id, Entity { id, uuid, kind: kind as u16, target: pos, pos, prev: pos, yaw, pitch, head_yaw });
+        self.list.insert(id, Entity { id, uuid, kind: kind as u16, target: pos, pos, prev: pos, yaw, pitch, head_yaw, swing: 0.0, amount: 0.0 });
         Ok(())
     }
 
@@ -412,6 +415,9 @@ impl Entities {
                 let gap = e.target[i] - e.pos[i];
                 e.pos[i] = if gap.abs() > 8.0 { e.target[i] } else { e.pos[i] + gap / 3.0 };
             }
+            let moved = ((e.pos[0] - e.prev[0]).powi(2) + (e.pos[2] - e.prev[2]).powi(2)).sqrt() as f32;
+            e.amount += ((moved * 4.0).min(1.0) - e.amount) * 0.4;
+            e.swing += e.amount;
         }
     }
 
@@ -440,7 +446,7 @@ impl Entities {
 
     /// Box meshes for every entity near the camera, positions relative to
     /// the eye.
-    pub fn mesh(&self, world: &World, eye: [f64; 3], partial: f64, out: &mut Vec<Vertex>) {
+    pub fn mesh(&self, world: &World, eye: [f64; 3], partial: f64, models: Option<&super::model::ModelSet>, out: &mut Vec<Vertex>) {
         out.clear();
         for e in self.list.values() {
             let (w, h) = e.size();
@@ -455,6 +461,18 @@ impl Entities {
             let name = e.name();
             let (sky, block) = world.light(p[0].floor() as i32, (p[1] + 0.5).floor() as i32, p[2].floor() as i32);
             let light = [sky, block, 0, 0];
+            // A proper model with the mob's own texture, when we have one.
+            if let Some((set, model)) = models.and_then(|m| m.mobs.get(name).map(|mm| (m, mm))) {
+                let pose = super::mobs::Pose {
+                    body_yaw: e.yaw,
+                    head_yaw: e.head_yaw,
+                    pitch: e.pitch,
+                    swing: e.swing,
+                    amount: e.amount.min(1.0),
+                };
+                super::mobs::mesh(model, &pose, rel, 1.0, light, &set.atlas, out);
+                continue;
+            }
             let (body_c, head_c) = colour_of(name);
             let item_like = matches!(name, "item" | "experience_orb");
             if has_head(name) && h > 0.5 {
@@ -587,7 +605,7 @@ mod tests {
         assert_eq!(hit.0, 1);
         assert!(es.raycast([0.5, 65.6, 0.5], [0.0, 0.0, -1.0], 3.0, None).is_none());
         let mut out = Vec::new();
-        es.mesh(&World::new(0, 256), [0.5, 65.6, 0.5], 1.0, &mut out);
+        es.mesh(&World::new(0, 256), [0.5, 65.6, 0.5], 1.0, None, &mut out);
         assert_eq!(out.len(), 72); // body and head, 36 vertices each
     }
 

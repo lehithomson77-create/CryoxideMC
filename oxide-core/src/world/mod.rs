@@ -8,6 +8,7 @@ pub mod entity;
 pub mod interact;
 pub mod light;
 pub mod mesh;
+pub mod mobs;
 pub mod model;
 pub mod player;
 pub mod terrain;

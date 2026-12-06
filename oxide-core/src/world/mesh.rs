@@ -467,7 +467,7 @@ mod tests {
         let mut full = vec![false; n];
         quads[1] = baked;
         full[1] = true;
-        let set = ModelSet { atlas, quads, full_opaque: full, translucent: vec![false; n], water: 2, lava: 3 };
+        let set = ModelSet { atlas, quads, full_opaque: full, translucent: vec![false; n], water: 2, lava: 3, mobs: Default::default() };
         let w = world_with(&[(3, 3, 3, 1), (4, 3, 3, 1)]);
         let m = build_section(&w, 0, 0, 0, Some(&set));
         assert_eq!(m.vertices.len(), 40);

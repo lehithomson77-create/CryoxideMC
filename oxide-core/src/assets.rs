@@ -1082,6 +1082,29 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas, ItemAtlas), String> {
         }
     }
     let item_atlas = ItemAtlas { width: iw as u32, height: icon_rows * model::ICON as u32, columns: icon_cols, pixels: icon_px };
+
+    // Mob models, with their faces cut from the mobs' own textures.
+    let mut mobs = HashMap::new();
+    for name in crate::proto::registries::ENTITY_TYPES {
+        let Some(def) = crate::world::mobs::def(name) else { continue };
+        let find = |list: &[&str]| list.iter().find(|t| zip.has(&format!("assets/minecraft/textures/{t}.png"))).map(|t| t.to_string());
+        let Some(main) = find(def.textures) else { continue };
+        let second = find(def.layer2);
+        let mut parts = Vec::new();
+        for part in &def.parts {
+            let tex = if part.layer == 1 {
+                match &second {
+                    Some(t) => t.clone(),
+                    None => continue,
+                }
+            } else {
+                main.clone()
+            };
+            let faces = crate::world::mobs::unwrap(part).map(|(x, y, w, h)| if w == 0 || h == 0 { None } else { Some(b.region(&tex, x, y, w, h)) });
+            parts.push((*part, faces));
+        }
+        mobs.insert(name.to_string(), Arc::new(crate::world::mobs::MobModel { parts }));
+    }
     let rows = (b.tiles.len() as u32).div_ceil(ATLAS_COLUMNS).max(1);
     b.atlas.height = rows * 16;
     let atlas = b.atlas;
@@ -1111,7 +1134,7 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas, ItemAtlas), String> {
         }
     }
     Ok((
-        ModelSet { atlas, quads, full_opaque, translucent, water, lava },
+        ModelSet { atlas, quads, full_opaque, translucent, water, lava, mobs },
         Atlas { width: atlas.width, height: atlas.height, pixels },
         item_atlas,
     ))
