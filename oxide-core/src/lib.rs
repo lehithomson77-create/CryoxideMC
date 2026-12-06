@@ -42,6 +42,10 @@ enum Command {
         client_id: String,
         refresh_token: Option<String>,
     },
+    /// Finish a sign-in from the Microsoft login page (login.live.com).
+    SignInCode {
+        code: String,
+    },
     SignOut,
     Connect {
         host: String,
@@ -80,25 +84,32 @@ fn disconnect_current() {
     }
 }
 
+fn finish_sign_in(result: Result<auth::Account, String>) {
+    match result {
+        Ok(account) => {
+            emit(Event::AuthOk {
+                name: account.name.clone(),
+                uuid: proto::wire::uuid_to_string(account.uuid),
+                refresh_token: account.refresh_token.clone(),
+            });
+            if let Ok(mut a) = ACCOUNT.lock() {
+                *a = Some(account);
+            }
+        }
+        Err(message) => emit(Event::AuthError { message }),
+    }
+}
+
 fn handle(command: Command) {
     match command {
         Command::SignIn {
             client_id,
             refresh_token,
         } => {
-            thread::spawn(move || match auth::sign_in(&client_id, refresh_token.as_deref()) {
-                Ok(account) => {
-                    emit(Event::AuthOk {
-                        name: account.name.clone(),
-                        uuid: proto::wire::uuid_to_string(account.uuid),
-                        refresh_token: account.refresh_token.clone(),
-                    });
-                    if let Ok(mut a) = ACCOUNT.lock() {
-                        *a = Some(account);
-                    }
-                }
-                Err(message) => emit(Event::AuthError { message }),
-            });
+            thread::spawn(move || finish_sign_in(auth::sign_in(&client_id, refresh_token.as_deref())));
+        }
+        Command::SignInCode { code } => {
+            thread::spawn(move || finish_sign_in(auth::sign_in_with_code(&code)));
         }
         Command::SignOut => {
             if let Ok(mut a) = ACCOUNT.lock() {
@@ -213,6 +224,8 @@ mod tests {
         assert!(matches!(c, Command::Connect { port: 25565, .. }));
         let c: Command = serde_json::from_str(r#"{"cmd":"chat","text":"hi"}"#).unwrap();
         assert!(matches!(c, Command::Chat { .. }));
+        let c: Command = serde_json::from_str(r#"{"cmd":"sign_in_code","code":"M.C1_abc"}"#).unwrap();
+        assert!(matches!(c, Command::SignInCode { .. }));
         let c: Command = serde_json::from_str(r#"{"cmd":"sign_in","client_id":"x"}"#).unwrap();
         assert!(matches!(c, Command::SignIn { refresh_token: None, .. }));
     }

@@ -48,7 +48,7 @@ final class Engine: ObservableObject {
         }
     }
 
-    var canSignIn: Bool { !Config.microsoftClientID.isEmpty }
+    var canSignIn: Bool { true }
 
     // MARK: Commands
 
@@ -59,20 +59,30 @@ final class Engine: ObservableObject {
     }
 
     func signIn() {
-        guard canSignIn else {
-            authError = "Microsoft sign-in isn't set up in this build yet. Use an offline name for now."
+        authError = nil
+        if !Config.microsoftClientID.isEmpty {
+            // Your own approved Azure app: device code at microsoft.com/link.
+            signingIn = true
+            send(["cmd": "sign_in", "client_id": Config.microsoftClientID])
             return
         }
-        signingIn = true
-        authError = nil
-        send(["cmd": "sign_in", "client_id": Config.microsoftClientID])
+        // The launcher-ID way: Microsoft's own sign-in page.
+        WebLogin.shared.start { [weak self] code, error in
+            guard let self else { return }
+            if let code {
+                self.signingIn = true
+                self.send(["cmd": "sign_in_code", "code": code])
+            } else if let error {
+                self.authError = error
+            }
+        }
     }
 
     /// At launch: refresh the saved sign-in without asking the user.
     func signInSilently() {
-        guard canSignIn, let token = Keychain.get("refreshToken") else { return }
+        guard let token = Keychain.get("refreshToken") else { return }
         signingIn = true
-        send(["cmd": "sign_in", "client_id": Config.microsoftClientID, "refresh_token": token])
+        send(["cmd": "sign_in", "client_id": Config.signInClientID, "refresh_token": token])
     }
 
     func signOut() {

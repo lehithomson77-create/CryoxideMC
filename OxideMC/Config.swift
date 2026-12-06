@@ -2,10 +2,17 @@ import Foundation
 
 /// Settings you change in one place.
 enum Config {
-    /// Your Microsoft (Azure) app's client ID, for "Sign in with Microsoft".
-    /// Leave empty until Microsoft approves your app for Minecraft sign-in;
-    /// offline play (for offline-mode servers) works without it.
+    /// Your own Microsoft (Azure) app's client ID. Leave empty to sign in the
+    /// way other third-party launchers do, through login.live.com with the
+    /// official Minecraft launcher's ID (see WebLogin.swift). Once Microsoft
+    /// approves your app for Minecraft sign-in, put its ID here and sign-in
+    /// switches to the device code at microsoft.com/link.
     static let microsoftClientID = ""
+
+    /// The client ID sign-in actually uses.
+    static var signInClientID: String {
+        microsoftClientID.isEmpty ? WebLogin.clientID : microsoftClientID
+    }
 
     /// Google AdMob. Release builds show your real ads; Debug builds show
     /// Google's test ads so testing never counts as invalid clicks.

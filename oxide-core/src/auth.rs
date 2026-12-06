@@ -19,6 +19,14 @@ const MC_PROFILE_URL: &str = "https://api.minecraftservices.com/minecraft/profil
 const JOIN_URL: &str = "https://sessionserver.mojang.com/session/minecraft/join";
 const SCOPE: &str = "XboxLive.signin offline_access";
 
+/// The official Minecraft launcher's client ID and its login.live.com
+/// endpoints. Used, as other third-party launchers do, until OxideMC's own
+/// Azure app is approved for Minecraft sign-in.
+pub const LIVE_CLIENT_ID: &str = "00000000402b5328";
+const LIVE_TOKEN_URL: &str = "https://login.live.com/oauth20_token.srf";
+const LIVE_REDIRECT: &str = "https://login.live.com/oauth20_desktop.srf";
+const LIVE_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
+
 #[derive(Clone)]
 pub struct Account {
     pub name: String,
@@ -131,6 +139,35 @@ fn device_code(client_id: &str) -> Result<MsTokens, String> {
     Err("The sign-in code expired. Please try again.".into())
 }
 
+/// Exchanges a login.live.com authorization code, or refreshes a token.
+fn live_token(refresh: bool, value: &str) -> Result<MsTokens, String> {
+    let (key, grant) = if refresh {
+        ("refresh_token", "refresh_token")
+    } else {
+        ("code", "authorization_code")
+    };
+    let (status, v) = read(
+        agent()
+            .get(LIVE_TOKEN_URL)
+            .query("client_id", LIVE_CLIENT_ID)
+            .query(key, value)
+            .query("grant_type", grant)
+            // Spelled "redirect_url" on purpose: the login page (OxideMC/WebLogin.swift)
+            // sends it the same way, and the code exchange must match it.
+            .query("redirect_url", LIVE_REDIRECT)
+            .query("scope", LIVE_SCOPE)
+            .call(),
+    )?;
+    ms_tokens(&v).ok_or_else(|| {
+        if refresh {
+            "Your saved sign-in expired. Please sign in again.".to_string()
+        } else {
+            let why = str_field(&v, "error_description").unwrap_or_else(|| format!("HTTP {status}"));
+            format!("Microsoft sign-in failed: {why}")
+        }
+    })
+}
+
 fn xerr_message(code: u64) -> String {
     match code {
         2148916233 => "This Microsoft account has no Xbox profile yet. Sign in once at minecraft.net, then try again.".into(),
@@ -141,7 +178,9 @@ fn xerr_message(code: u64) -> String {
     }
 }
 
-fn minecraft_from_ms(ms: MsTokens) -> Result<Account, String> {
+/// `rps_prefix` is "d=" for tokens from an Azure app and "" for tokens from
+/// login.live.com with the launcher's client ID.
+fn minecraft_from_ms(ms: MsTokens, rps_prefix: &str) -> Result<Account, String> {
     // Xbox Live user token.
     let (status, xbl) = post_json(
         XBL_URL,
@@ -149,7 +188,7 @@ fn minecraft_from_ms(ms: MsTokens) -> Result<Account, String> {
             "Properties": {
                 "AuthMethod": "RPS",
                 "SiteName": "user.auth.xboxlive.com",
-                "RpsTicket": format!("d={}", ms.access),
+                "RpsTicket": format!("{rps_prefix}{}", ms.access),
             },
             "RelyingParty": "http://auth.xboxlive.com",
             "TokenType": "JWT",
@@ -218,14 +257,27 @@ pub fn sign_in(client_id: &str, refresh_token: Option<&str>) -> Result<Account, 
     if client_id.trim().is_empty() {
         return Err("No Microsoft client ID is set in the app yet.".into());
     }
-    let ms = match refresh_token.filter(|t| !t.is_empty()) {
+    let refresh_token = refresh_token.filter(|t| !t.is_empty());
+    if client_id == LIVE_CLIENT_ID {
+        let rt = refresh_token.ok_or("Sign in on the Microsoft page first.")?;
+        return minecraft_from_ms(live_token(true, rt)?, "");
+    }
+    let ms = match refresh_token {
         Some(rt) => match refresh_ms(client_id, rt) {
             Ok(t) => t,
             Err(_) => device_code(client_id)?,
         },
         None => device_code(client_id)?,
     };
-    minecraft_from_ms(ms)
+    minecraft_from_ms(ms, "d=")
+}
+
+/// Finishes a login.live.com sign-in with the code from the login page.
+pub fn sign_in_with_code(code: &str) -> Result<Account, String> {
+    if code.trim().is_empty() {
+        return Err("Microsoft didn't return a sign-in code.".into());
+    }
+    minecraft_from_ms(live_token(false, code)?, "")
 }
 
 /// Tells the session server we're joining `server_hash`, as online servers
