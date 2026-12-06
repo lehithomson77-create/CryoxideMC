@@ -218,6 +218,17 @@ final class Renderer: NSObject, MTKViewDelegate {
                                           indexBuffer: s.indices, indexBufferOffset: 0)
             }
 
+            // Mobs, players and dropped items.
+            var evp: UnsafePointer<UInt8>? = nil
+            let ecount = Int(oxide_entity_mesh(&evp))
+            if ecount > 0, let evp,
+               let eb = device.makeBuffer(bytes: evp, length: ecount * Self.vertexSize, options: .storageModeShared) {
+                var zero = SIMD4<Float>(0, 0, 0, 0)
+                enc.setVertexBuffer(eb, offset: 0, index: 0)
+                enc.setVertexBytes(&zero, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: ecount)
+            }
+
             enc.setRenderPipelineState(blendPipeline)
             enc.setDepthStencilState(depthRead)
             for (s, _) in visible.sorted(by: { $0.1 > $1.1 }) where s.totalCount > s.opaqueCount {

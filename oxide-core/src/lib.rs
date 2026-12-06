@@ -529,6 +529,27 @@ pub extern "C" fn oxide_action(kind: i32) {
     }
 }
 
+/// Box meshes for the mobs, players and items around, as plain triangles
+/// (24-byte vertices like the world's), relative to the eye. Returns the
+/// vertex count and points `vertices` at them (valid until the next call).
+///
+/// # Safety
+/// `vertices` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn oxide_entity_mesh(vertices: *mut *const u8) -> u32 {
+    static BUF: Mutex<Vec<world::mesh::Vertex>> = Mutex::new(Vec::new());
+    let Some(g) = current_game() else { return 0 };
+    let partial = g.partial_tick();
+    let Some(eye) = g.player.lock().ok().filter(|p| p.placed).map(|p| p.eye_position(partial)) else { return 0 };
+    let (Ok(mut buf), Ok(world), Ok(es)) = (BUF.lock(), g.world.lock(), g.entities.lock()) else { return 0 };
+    es.mesh(&world, eye, partial, &mut buf);
+    if vertices.is_null() || buf.is_empty() {
+        return 0;
+    }
+    *vertices = buf.as_ptr() as *const u8;
+    buf.len() as u32
+}
+
 /// How bright the sky is now (about 0.2 at night to 1 at noon).
 #[no_mangle]
 pub extern "C" fn oxide_daylight() -> f32 {

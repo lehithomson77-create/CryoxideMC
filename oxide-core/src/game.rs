@@ -11,6 +11,7 @@ use crate::conn::Writer;
 use crate::inventory::Inventory;
 use crate::proto::packets as p;
 use crate::world::chunk::{LightData, Section, World};
+use crate::world::entity::Entities;
 use crate::world::interact::{break_ticks, look_vector, raycast, Hit};
 use crate::world::mesh::{build_section, MeshData};
 use crate::world::model::ModelSet;
@@ -50,6 +51,8 @@ pub struct Game {
     sequence: Mutex<i32>,
     /// Held down: keep breaking whatever is under the crosshair.
     break_held: AtomicBool,
+    /// Held down on a mob: attack again when the cooldown ends.
+    attacking: AtomicBool,
     breaking: Mutex<Option<Breaking>>,
     /// Creative breaks one block per press, then waits a moment.
     break_cooldown: Mutex<u32>,
@@ -57,6 +60,9 @@ pub struct Game {
     pub inventory: Mutex<Inventory>,
     /// Time of day (0..24000) and how fast it runs (ticks per tick).
     day_time: Mutex<(f32, f32)>,
+    pub entities: Mutex<Entities>,
+    /// Ticks until the next attack is allowed.
+    attack_cooldown: Mutex<u32>,
 }
 
 impl Game {
@@ -73,11 +79,14 @@ impl Game {
             mode: Mutex::new(0),
             sequence: Mutex::new(0),
             break_held: AtomicBool::new(false),
+            attacking: AtomicBool::new(false),
             breaking: Mutex::new(None),
             break_cooldown: Mutex::new(0),
             models: Mutex::new(crate::assets::current_models()),
             inventory: Mutex::new(Inventory::default()),
             day_time: Mutex::new((6000.0, 0.0)),
+            entities: Mutex::new(Entities::default()),
+            attack_cooldown: Mutex::new(0),
         })
     }
 
@@ -183,8 +192,56 @@ impl Game {
         raycast(&w, eye, dir, REACH)
     }
 
+    /// The entity under the crosshair (nearer than any block), if any.
+    pub fn target_entity(&self) -> Option<i32> {
+        let (eye, dir) = {
+            let pl = self.player.lock().ok()?;
+            if !pl.placed {
+                return None;
+            }
+            (pl.eye_position(1.0), look_vector(pl.yaw, pl.pitch))
+        };
+        let (id, dist) = self.entities.lock().ok()?.raycast(eye, dir, 3.0, None)?;
+        let block = self.target().map(|h| {
+            let d = [h.point[0] - eye[0], h.point[1] - eye[1], h.point[2] - eye[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        });
+        if block.map_or(true, |b| dist < b) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// Hits the entity under the crosshair. Returns true if there was one.
+    fn attack_target(&self) -> bool {
+        if self.mode() == 3 {
+            return false;
+        }
+        let Some(id) = self.target_entity() else { return false };
+        if let Ok(mut c) = self.attack_cooldown.lock() {
+            if *c > 0 {
+                return true;
+            }
+            *c = 10;
+        }
+        let mut b = crate::proto::wire::packet(crate::proto::ids::play_sb::ATTACK);
+        crate::proto::wire::write_varint(&mut b, id);
+        self.send(&b);
+        self.send(&p::punch());
+        true
+    }
+
     /// Breaking: `true` while the finger is held down, `false` when lifted.
     pub fn hold_break(&self, held: bool) {
+        if held && self.attack_target() {
+            // Hitting a mob, not digging: keep hitting while held.
+            self.attacking.store(true, Ordering::SeqCst);
+            return;
+        }
+        if !held {
+            self.attacking.store(false, Ordering::SeqCst);
+        }
         self.break_held.store(held, Ordering::SeqCst);
         if !held {
             if let Ok(mut c) = self.break_cooldown.lock() {
@@ -227,7 +284,7 @@ impl Game {
 
     /// One tick of breaking.
     fn tick_breaking(&self, on_ground: bool) {
-        if !self.break_held.load(Ordering::SeqCst) {
+        if !self.break_held.load(Ordering::SeqCst) || self.attacking.load(Ordering::SeqCst) {
             return;
         }
         let mode = self.mode();
@@ -480,6 +537,9 @@ impl Game {
         if let Ok(mut p) = self.player.lock() {
             p.placed = false;
         }
+        if let Ok(mut e) = self.entities.lock() {
+            e.clear();
+        }
     }
 
     /// The server moved us: apply it, confirm it, and report where we are.
@@ -533,6 +593,16 @@ impl Game {
             }
             if let Ok(mut d) = self.day_time.lock() {
                 d.0 = (d.0 + d.1).rem_euclid(24000.0);
+            }
+            if let Ok(mut e) = self.entities.lock() {
+                e.tick();
+            }
+            if let Ok(mut c) = self.attack_cooldown.lock() {
+                *c = c.saturating_sub(1);
+            }
+            if self.attacking.load(Ordering::SeqCst) && !self.attack_target() {
+                // The mob is gone or out of reach: dig instead.
+                self.attacking.store(false, Ordering::SeqCst);
             }
             if landed {
                 self.send_abilities(false);

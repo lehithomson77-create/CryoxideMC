@@ -3,6 +3,7 @@
 pub mod block;
 pub mod blocks;
 pub mod chunk;
+pub mod entity;
 pub mod interact;
 pub mod mesh;
 pub mod model;

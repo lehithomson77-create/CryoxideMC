@@ -515,6 +515,29 @@ impl Session {
                     // runs on its own thread.
                     self.send(&p::chunk_batch_received(25.0))?;
                 }
+                play_cb::ADD_ENTITY
+                | play_cb::REMOVE_ENTITIES
+                | play_cb::MOVE_ENTITY_POS
+                | play_cb::MOVE_ENTITY_POS_ROT
+                | play_cb::MOVE_ENTITY_ROT
+                | play_cb::ENTITY_POSITION_SYNC
+                | play_cb::TELEPORT_ENTITY
+                | play_cb::ROTATE_HEAD => {
+                    if let Some(game) = &self.game {
+                        if let Ok(mut es) = game.entities.lock() {
+                            let _ = match id {
+                                play_cb::ADD_ENTITY => es.read_add(&mut r),
+                                play_cb::REMOVE_ENTITIES => es.read_remove(&mut r),
+                                play_cb::MOVE_ENTITY_POS => es.read_move(&mut r, true, false),
+                                play_cb::MOVE_ENTITY_POS_ROT => es.read_move(&mut r, true, true),
+                                play_cb::MOVE_ENTITY_ROT => es.read_move(&mut r, false, true),
+                                play_cb::ENTITY_POSITION_SYNC => es.read_sync(&mut r),
+                                play_cb::TELEPORT_ENTITY => es.read_teleport(&mut r),
+                                _ => es.read_head(&mut r),
+                            };
+                        }
+                    }
+                }
                 play_cb::LIGHT_UPDATE => {
                     if let Some(game) = &self.game {
                         let cx = r.varint()?;
