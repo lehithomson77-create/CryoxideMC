@@ -33,6 +33,10 @@ pub struct Account {
     pub uuid: u128,
     pub access_token: String,
     pub refresh_token: String,
+    /// The Xbox Live user token (for the friends list).
+    pub xbl_token: String,
+    /// Where the player's skin picture is.
+    pub skin_url: Option<String>,
 }
 
 fn agent() -> ureq::Agent {
@@ -243,11 +247,20 @@ fn minecraft_from_ms(ms: MsTokens, rps_prefix: &str) -> Result<Account, String> 
         .and_then(|s| parse_uuid(&s))
         .ok_or("Your profile had no valid id.")?;
 
+    let skin_url = profile
+        .get("skins")
+        .and_then(Value::as_array)
+        .and_then(|skins| skins.iter().find(|s| s.get("state").and_then(Value::as_str) == Some("ACTIVE")).or(skins.first()))
+        .and_then(|s| s.get("url"))
+        .and_then(Value::as_str)
+        .map(String::from);
     Ok(Account {
         name,
         uuid,
         access_token: mc_token,
         refresh_token: ms.refresh,
+        xbl_token: xbl_token.clone(),
+        skin_url,
     })
 }
 

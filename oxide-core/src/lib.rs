@@ -27,6 +27,7 @@ mod json_text;
 mod local;
 pub mod proto;
 mod session;
+mod social;
 mod sound;
 pub mod world;
 
@@ -57,6 +58,15 @@ pub enum Event {
     Sound { path: String, volume: f32, pitch: f32 },
     /// The server's player list: names and pings.
     Players { players: Vec<PlayerView> },
+    /// The player's face (8×8 RGBA, base64).
+    Head { rgba: String },
+    /// Xbox friends, or why they couldn't be loaded.
+    Friends { friends: Vec<social::Friend>, error: Option<String> },
+    /// A server list ping's answer.
+    ServerStatus {
+        #[serde(flatten)]
+        status: social::ServerStatus,
+    },
     /// Saved singleplayer worlds.
     Worlds { worlds: Vec<WorldInfo> },
     /// Flying allowed / on (creative and spectator).
@@ -117,6 +127,18 @@ enum Command {
         survival: bool,
     },
     ListWorlds,
+    RefreshFriends,
+    AddFriend {
+        gamertag: String,
+    },
+    RemoveFriend {
+        xuid: String,
+    },
+    PingServer {
+        address: String,
+        host: String,
+        port: u16,
+    },
     DeleteWorld {
         name: String,
     },
@@ -202,6 +224,22 @@ fn disconnect_current() {
     }
 }
 
+fn xbl_token() -> Option<String> {
+    let token = ACCOUNT.lock().ok().and_then(|a| a.as_ref().map(|a| a.xbl_token.clone())).filter(|t| !t.is_empty());
+    if token.is_none() {
+        emit(Event::Friends { friends: Vec::new(), error: Some("Sign in with Microsoft to see your friends.".into()) });
+    }
+    token
+}
+
+fn refresh_friends() {
+    let Some(token) = xbl_token() else { return };
+    match social::friends(&token) {
+        Ok(friends) => emit(Event::Friends { friends, error: None }),
+        Err(e) => emit(Event::Friends { friends: Vec::new(), error: Some(e) }),
+    }
+}
+
 fn finish_sign_in(result: Result<auth::Account, String>) {
     match result {
         Ok(account) => {
@@ -210,11 +248,20 @@ fn finish_sign_in(result: Result<auth::Account, String>) {
                 uuid: proto::wire::uuid_to_string(account.uuid),
                 refresh_token: account.refresh_token.clone(),
             });
+            let skin = account.skin_url.clone();
             if let Ok(mut a) = ACCOUNT.lock() {
                 *a = Some(account);
             }
             // Signed in: the player owns the game, so fetch its textures.
             assets::ensure(true);
+            // Their face, for the launcher.
+            if let Some(url) = skin {
+                thread::spawn(move || {
+                    if let Some(px) = social::head(&url) {
+                        emit(Event::Head { rgba: social::base64(&px) });
+                    }
+                });
+            }
         }
         Err(message) => emit(Event::AuthError { message }),
     }
@@ -297,6 +344,32 @@ fn handle(command: Command) {
                 })
             });
             thread::spawn(move || local::start(name, seed, survival));
+        }
+        Command::RefreshFriends => {
+            thread::spawn(refresh_friends);
+        }
+        Command::AddFriend { gamertag } => {
+            thread::spawn(move || {
+                let Some(token) = xbl_token() else { return };
+                if let Err(e) = social::add_friend(&token, &gamertag) {
+                    emit(Event::Friends { friends: Vec::new(), error: Some(e) });
+                    return;
+                }
+                refresh_friends();
+            });
+        }
+        Command::RemoveFriend { xuid } => {
+            thread::spawn(move || {
+                let Some(token) = xbl_token() else { return };
+                if let Err(e) = social::remove_friend(&token, &xuid) {
+                    emit(Event::Friends { friends: Vec::new(), error: Some(e) });
+                    return;
+                }
+                refresh_friends();
+            });
+        }
+        Command::PingServer { address, host, port } => {
+            thread::spawn(move || emit(Event::ServerStatus { status: social::ping(&address, &host, port) }));
         }
         Command::ListWorlds => {
             let worlds = local::list().into_iter().map(|(name, seed, survival)| WorldInfo { name, seed: (seed as i64).to_string(), survival }).collect();

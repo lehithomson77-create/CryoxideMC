@@ -24,6 +24,7 @@ struct HomeView: View {
 
     var body: some View {
         List {
+            header
             accountSection
             singleplayerSection
             serversSection
@@ -50,6 +51,10 @@ struct HomeView: View {
                     Label("Add server", systemImage: "plus")
                 }
             }
+        }
+        .refreshable {
+            store.servers.forEach { engine.ping($0) }
+            engine.listWorlds()
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { BottomAdBar() }
         .overlay { SideMenu(open: $menuOpen) { page = $0 } }
@@ -110,14 +115,50 @@ struct HomeView: View {
         }
     }
 
+    private var header: some View {
+        HStack(spacing: 14) {
+            Image("Gear").resizable().interpolation(.none).frame(width: 52, height: 52)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("OxideMC").font(.title2.bold())
+                Text("Minecraft: Java Edition \(engine.gameVersion)").font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !engine.friends.isEmpty {
+                let online = engine.friends.filter(\.online).count
+                Button { page = .friends } label: {
+                    Label("\(online)", systemImage: "person.2.fill")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(online > 0 ? .green : .secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("\(online) friends online")
+            }
+        }
+        .listRowBackground(Color.clear)
+        .padding(.vertical, 4)
+    }
+
     private var accountSection: some View {
         Section("Account") {
             if let name = engine.playerName {
-                HStack {
-                    Image(systemName: "person.crop.circle.fill").foregroundStyle(.orange)
-                    Text(name).bold()
+                HStack(spacing: 12) {
+                    Group {
+                        if let head = engine.head {
+                            Image(uiImage: head).interpolation(.none).resizable()
+                        } else {
+                            Image(systemName: "person.crop.square.fill").resizable().foregroundStyle(.orange)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).font(.headline)
+                        Text("Microsoft account").font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Button("Sign out", role: .destructive) { engine.signOut() }
+                        .buttonStyle(.borderless)
                 }
                 Toggle("Play offline instead", isOn: $playOffline)
             } else {
@@ -156,7 +197,7 @@ struct HomeView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(world.name).font(.headline).foregroundStyle(.primary)
-                        Text("Creative · seed \(world.seed)").font(.subheadline).foregroundStyle(.secondary)
+                        Text("\(world.survival ? "Survival" : "Creative") · seed \(world.seed)").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
                 .swipeActions {
@@ -167,13 +208,13 @@ struct HomeView: View {
         } header: {
             Text("Singleplayer")
         } footer: {
-            Text("Creative worlds on this device, saved as you build. Survival and mobs come later.")
+            Text("Worlds on this device, saved as you play. Survival has mining, crafting and mobs; creative lets you fly and build freely.")
         }
         .onAppear { engine.listWorlds() }
         .sheet(isPresented: $creatingWorld) {
-            NewWorldSheet { name, seed in
+            NewWorldSheet { name, seed, survival in
                 activeServer = Server(name: name, address: "Singleplayer")
-                engine.playSingleplayer(name: name, seed: seed)
+                engine.playSingleplayer(name: name, seed: seed, survival: survival)
                 inChat = true
             }
         }
@@ -189,11 +230,9 @@ struct HomeView: View {
                 Button {
                     join(server)
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(server.name).font(.headline).foregroundStyle(.primary)
-                        Text(server.address).font(.subheadline).foregroundStyle(.secondary)
-                    }
+                    ServerRow(server: server, status: engine.serverStatus[server.address])
                 }
+                .onAppear { if engine.serverStatus[server.address] == nil { engine.ping(server) } }
                 .swipeActions {
                     Button(role: .destructive) {
                         store.servers.removeAll { $0.id == server.id }
@@ -223,16 +262,65 @@ struct HomeView: View {
     }
 }
 
+/// A server in the list: its icon, message, players and ping.
+struct ServerRow: View {
+    let server: Server
+    let status: ServerStatus?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if let icon = status?.icon {
+                    Image(uiImage: icon).interpolation(.none).resizable()
+                } else {
+                    Image("Gear").resizable().interpolation(.none).opacity(0.5)
+                }
+            }
+            .frame(width: 48, height: 48)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(server.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
+                    Spacer()
+                    if let st = status, st.online {
+                        Text("\(st.players)/\(st.maxPlayers)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        PingBars(ping: st.ping)
+                    }
+                }
+                if let st = status {
+                    if st.online {
+                        Text(st.motd.isEmpty ? server.address : st.motd)
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    } else {
+                        Label(st.error ?? "Offline", systemImage: "wifi.slash")
+                            .font(.subheadline).foregroundStyle(.red)
+                    }
+                } else {
+                    Text(server.address).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct NewWorldSheet: View {
-    let onCreate: (String, String) -> Void
+    let onCreate: (String, String, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = "New World"
     @State private var seed = ""
+    @State private var survival = true
 
     var body: some View {
         NavigationStack {
             Form {
                 TextField("World name", text: $name)
+                Picker("Game mode", selection: $survival) {
+                    Text("Survival").tag(true)
+                    Text("Creative").tag(false)
+                }
+                .pickerStyle(.segmented)
                 TextField("Seed (leave empty for random)", text: $seed)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -243,7 +331,7 @@ struct NewWorldSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
                         dismiss()
-                        onCreate(name.trimmingCharacters(in: .whitespaces), seed)
+                        onCreate(name.trimmingCharacters(in: .whitespaces), seed, survival)
                     }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }

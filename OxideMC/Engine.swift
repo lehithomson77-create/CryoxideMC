@@ -18,6 +18,39 @@ struct WorldEntry: Identifiable, Equatable {
     var id: String { name }
     let name: String
     let seed: String
+    var survival = false
+}
+
+struct FriendEntry: Identifiable, Equatable {
+    var id: String { xuid }
+    let xuid: String
+    let gamertag: String
+    let online: Bool
+    let status: String
+    let picture: URL?
+    let mutual: Bool
+}
+
+struct ServerStatus: Equatable {
+    let online: Bool
+    let motd: String
+    let players: Int
+    let maxPlayers: Int
+    let version: String
+    let ping: Int
+    let icon: UIImage?
+    let error: String?
+}
+
+extension UIImage {
+    /// A tiny RGBA picture, kept crisp when scaled up.
+    static func fromRGBA(_ data: Data, width: Int, height: Int) -> UIImage? {
+        guard let provider = CGDataProvider(data: data as CFData),
+              let cg = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                               provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
 }
 
 struct AuthCode: Identifiable, Equatable {
@@ -56,6 +89,14 @@ final class Engine: ObservableObject {
     /// Who's on the server (from its player list).
     @Published var players: [PlayerEntry] = []
     @Published var isSingleplayer = false
+    /// The signed-in player's face, from their skin.
+    @Published var head: UIImage?
+    /// Xbox friends, and why they couldn't load.
+    @Published var friends: [FriendEntry] = []
+    @Published var friendsError: String?
+    @Published var friendsLoading = false
+    /// Server list pings by address.
+    @Published var serverStatus: [String: ServerStatus] = [:]
     /// Flying (creative): from the server's abilities.
     @Published var flying = false
     @Published var mayFly = false
@@ -135,6 +176,9 @@ final class Engine: ObservableObject {
     }
 
     func signOut() {
+        head = nil
+        friends = []
+        friendsError = nil
         send(["cmd": "sign_out"])
         Keychain.set(nil, for: "refreshToken")
         UserDefaults.standard.removeObject(forKey: "playerName")
@@ -165,10 +209,31 @@ final class Engine: ObservableObject {
 
     func listWorlds() { send(["cmd": "list_worlds"]) }
 
+    func refreshFriends() {
+        friendsLoading = true
+        send(["cmd": "refresh_friends"])
+    }
+
+    func addFriend(_ gamertag: String) {
+        friendsLoading = true
+        send(["cmd": "add_friend", "gamertag": gamertag])
+    }
+
+    func removeFriend(_ xuid: String) {
+        friendsLoading = true
+        send(["cmd": "remove_friend", "xuid": xuid])
+    }
+
+    /// Asks a server for its status (message, players, ping, icon).
+    func ping(_ server: Server) {
+        let (host, port) = server.hostAndPort
+        send(["cmd": "ping_server", "address": server.address, "host": host, "port": Int(port)])
+    }
+
     func deleteWorld(_ name: String) { send(["cmd": "delete_world", "name": name]) }
 
     /// Opens (or creates) a singleplayer world.
-    func playSingleplayer(name: String, seed: String?) {
+    func playSingleplayer(name: String, seed: String?, survival: Bool = false) {
         lines = []
         status = "Creating the world…"
         isSingleplayer = true
@@ -185,7 +250,7 @@ final class Engine: ObservableObject {
         inventoryOpen = false
         players = []
         connecting = true
-        var cmd: [String: Any] = ["cmd": "singleplayer", "name": name]
+        var cmd: [String: Any] = ["cmd": "singleplayer", "name": name, "survival": survival]
         if let seed, !seed.isEmpty { cmd["seed"] = seed }
         send(cmd)
     }
@@ -267,8 +332,10 @@ final class Engine: ObservableObject {
         case "auth_code":
             authCode = AuthCode(code: text("user_code"), url: text("verification_uri"))
         case "auth_ok":
+            friendsError = nil
             signingIn = false
             authCode = nil
+            refreshFriends()
             authError = nil
             playerName = text("name")
             UserDefaults.standard.set(playerName, forKey: "playerName")
@@ -308,7 +375,31 @@ final class Engine: ObservableObject {
                 PlayerEntry(name: $0["name"] as? String ?? "", ping: ($0["ping"] as? NSNumber)?.intValue ?? 0)
             }
         case "worlds":
-            worlds = (event["worlds"] as? [[String: Any]] ?? []).map { WorldEntry(name: $0["name"] as? String ?? "", seed: $0["seed"] as? String ?? "") }
+            worlds = (event["worlds"] as? [[String: Any]] ?? []).map {
+                WorldEntry(name: $0["name"] as? String ?? "", seed: $0["seed"] as? String ?? "", survival: $0["survival"] as? Bool ?? false)
+            }
+        case "head":
+            if let data = Data(base64Encoded: text("rgba")), data.count == 256 {
+                head = UIImage.fromRGBA(data, width: 8, height: 8)
+            }
+        case "friends":
+            friendsLoading = false
+            friendsError = event["error"] as? String
+            if friendsError == nil || !(event["friends"] as? [Any] ?? []).isEmpty {
+                friends = (event["friends"] as? [[String: Any]] ?? []).map {
+                    FriendEntry(xuid: $0["xuid"] as? String ?? "", gamertag: $0["gamertag"] as? String ?? "",
+                                online: $0["online"] as? Bool ?? false, status: $0["status"] as? String ?? "",
+                                picture: ($0["picture"] as? String).flatMap(URL.init(string:)), mutual: $0["mutual"] as? Bool ?? false)
+                }
+            }
+        case "server_status":
+            let st = ServerStatus(online: event["online"] as? Bool ?? false, motd: text("motd"),
+                                  players: (event["players"] as? NSNumber)?.intValue ?? 0,
+                                  maxPlayers: (event["max_players"] as? NSNumber)?.intValue ?? 0,
+                                  version: text("version"), ping: (event["ping"] as? NSNumber)?.intValue ?? -1,
+                                  icon: (event["icon"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap(UIImage.init(data:)),
+                                  error: event["error"] as? String)
+            serverStatus[text("address")] = st
         case "sound":
             SoundPlayer.shared.play(path: text("path"),
                                     volume: (event["volume"] as? NSNumber)?.floatValue ?? 1,

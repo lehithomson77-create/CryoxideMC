@@ -1,11 +1,12 @@
 import SwiftUI
 
 enum MenuPage: String, Identifiable, CaseIterable {
-    case settings, controls, mods, about
+    case friends, settings, controls, mods, about
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .friends: return "Friends"
         case .settings: return "Settings"
         case .controls: return "Controls"
         case .mods: return "Mods"
@@ -15,6 +16,7 @@ enum MenuPage: String, Identifiable, CaseIterable {
 
     var symbol: String {
         switch self {
+        case .friends: return "person.2.fill"
         case .settings: return "gearshape.fill"
         case .controls: return "gamecontroller.fill"
         case .mods: return "puzzlepiece.extension.fill"
@@ -77,6 +79,86 @@ struct SideMenu: View {
                 .transition(.move(edge: .leading))
             }
         }
+    }
+}
+
+/// Xbox friends: who's online and what they're doing; add by gamertag.
+struct FriendsPage: View {
+    @ObservedObject private var engine = Engine.shared
+    @State private var adding = false
+    @State private var gamertag = ""
+
+    var body: some View {
+        List {
+            if engine.playerName == nil {
+                Section {
+                    Text("Sign in with Microsoft to see your Xbox friends.").foregroundStyle(.secondary)
+                }
+            } else {
+                if let error = engine.friendsError {
+                    Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                }
+                let online = engine.friends.filter(\.online)
+                let offline = engine.friends.filter { !$0.online }
+                if !online.isEmpty {
+                    Section("Online — \(online.count)") { ForEach(online) { row($0) } }
+                }
+                if !offline.isEmpty {
+                    Section("Offline — \(offline.count)") { ForEach(offline) { row($0) } }
+                }
+                if engine.friends.isEmpty && engine.friendsError == nil && !engine.friendsLoading {
+                    Section { Text("No friends yet. Tap + to add someone by their gamertag.").foregroundStyle(.secondary) }
+                }
+            }
+        }
+        .overlay { if engine.friendsLoading && engine.friends.isEmpty { ProgressView() } }
+        .refreshable { engine.refreshFriends() }
+        .onAppear { if engine.playerName != nil { engine.refreshFriends() } }
+        .navigationTitle("Friends")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { adding = true } label: { Label("Add friend", systemImage: "person.badge.plus") }
+                    .disabled(engine.playerName == nil)
+            }
+        }
+        .alert("Add a friend", isPresented: $adding) {
+            TextField("Gamertag", text: $gamertag)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Add") {
+                engine.addFriend(gamertag)
+                gamertag = ""
+            }
+            Button("Cancel", role: .cancel) { gamertag = "" }
+        } message: {
+            Text("They'll show as a friend once they add you back on Xbox.")
+        }
+    }
+
+    private func row(_ f: FriendEntry) -> some View {
+        HStack(spacing: 12) {
+            AsyncImage(url: f.picture) { img in
+                img.resizable()
+            } placeholder: {
+                Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+            }
+            .frame(width: 40, height: 40)
+            .clipShape(Circle())
+            .overlay(alignment: .bottomTrailing) {
+                Circle().fill(f.online ? Color.green : Color.gray).frame(width: 11, height: 11)
+                    .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(f.gamertag).font(.headline)
+                Text(f.mutual ? f.status : "Waiting for them to add you back")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .swipeActions {
+            Button(role: .destructive) { engine.removeFriend(f.xuid) } label: { Label("Remove", systemImage: "person.badge.minus") }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(f.gamertag), \(f.online ? "online" : "offline"), \(f.status)")
     }
 }
 
@@ -198,6 +280,7 @@ struct MenuPageSheet: View {
         NavigationStack {
             Group {
                 switch page {
+                case .friends: FriendsPage()
                 case .settings: SettingsPage()
                 case .controls: ControlsPage()
                 case .mods: ModsPage()
