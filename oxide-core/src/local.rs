@@ -1910,6 +1910,13 @@ impl LocalWorld {
         if in_lava && tick % 10 == 0 {
             self.hurt_player(game, 4.0, survival::Cause::Lava);
         }
+        // Standing in fire.
+        if tick % 10 == 0 {
+            let feet = game.world.lock().ok().and_then(|w| w.block(x.floor() as i32, y.floor() as i32, z.floor() as i32)).unwrap_or(0);
+            if matches!(name_of(feet), "fire" | "soul_fire") {
+                self.hurt_player(game, 1.0, survival::Cause::Fire);
+            }
+        }
         // Breath: runs out with the head underwater.
         let eye = game.world.lock().ok().and_then(|w| w.block(x.floor() as i32, (y + 1.62).floor() as i32, z.floor() as i32)).unwrap_or(0);
         if eye != 0 && shape(eye) == Shape::Water {

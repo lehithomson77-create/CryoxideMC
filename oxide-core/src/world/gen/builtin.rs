@@ -632,6 +632,173 @@ fn m_door(w: i32) -> i32 {
     w / 2 - 1
 }
 
+
+/// A nether fortress: nether brick bridges on tall supports, a crossing
+/// with a blaze spawner, a nether wart room with stairs, and corridors with
+/// chests, high above the lava sea.
+pub fn fortress(x: i32, y: i32, z: i32, r: &mut Xoroshiro) -> Vec<Piece> {
+    const DROP: i32 = 14;
+    let dirs = [(0, 1), (-1, 0), (0, -1), (1, 0)];
+    let mut pieces = Vec::new();
+    let put = |pieces: &mut Vec<Piece>, t: Arc<Template>, (cx, cy, cz): (i32, i32, i32), dir: u8, w: i32| {
+        let half = w / 2;
+        let (rot, origin) = match dir {
+            0 => (0u8, [cx - half, cy, cz]),
+            1 => (1u8, [cx, cy, cz - half]),
+            2 => (2u8, [cx + half, cy, cz]),
+            _ => (3u8, [cx, cy, cz + half]),
+        };
+        pieces.push(Piece { template: t, origin, rot, terrain: false, fill: false });
+    };
+    // The crossing in the middle, with the blaze spawner.
+    let mut c = Builder::new([13, DROP + 7, 13]);
+    c.fill([0, DROP, 0], [12, DROP, 12], "nether_bricks");
+    c.fill([0, DROP + 1, 0], [12, DROP + 6, 12], "air");
+    for i in 0..13 {
+        for (fx, fz) in [(i, 0), (i, 12), (0, i), (12, i)] {
+            if !(5..=7).contains(&i) {
+                c.set(fx, DROP + 1, fz, "nether_brick_fence");
+            }
+        }
+    }
+    for (px, pz) in [(1, 1), (11, 1), (1, 11), (11, 11)] {
+        c.fill([px, 0, pz], [px, DROP - 1, pz], "nether_bricks");
+    }
+    c.fill([4, DROP + 1, 4], [8, DROP + 1, 8], "nether_bricks");
+    c.set(6, DROP + 2, 6, "spawner");
+    pieces.push(Piece { template: c.done(), origin: [x - 6, y - DROP, z - 6], rot: 0, terrain: false, fill: false });
+    let mut ends: Vec<((i32, i32, i32), u8, u32)> = (0..4u8).map(|d| ((x + dirs[d as usize].0 * 7, y, z + dirs[d as usize].1 * 7), d, 0)).collect();
+    let mut boxes = vec![(x - 6, z - 6, x + 6, z + 6)];
+    let mut wart = false;
+    while let Some((at, dir, depth)) = ends.pop() {
+        if depth > 4 || pieces.len() > 30 {
+            continue;
+        }
+        let (dx, dz) = dirs[dir as usize];
+        let roll = r.next_int_bound(10);
+        let (t, len, w) = if roll < 5 || depth == 0 {
+            // A bridge on supports.
+            let len = 9 + r.next_int_bound(3) * 4;
+            let mut b = Builder::new([5, DROP + 5, len]);
+            b.fill([0, DROP, 0], [4, DROP, len - 1], "nether_bricks");
+            b.fill([0, DROP + 1, 0], [4, DROP + 4, len - 1], "air");
+            for i in 0..len {
+                b.set(0, DROP + 1, i, "nether_brick_fence[north=true,south=true]");
+                b.set(4, DROP + 1, i, "nether_brick_fence[north=true,south=true]");
+                if i % 6 == 3 {
+                    b.fill([1, 0, i], [3, DROP - 1, i], "nether_bricks");
+                }
+            }
+            (b.done(), len, 5)
+        } else if roll < 7 && !wart {
+            wart = true;
+            let mut b = Builder::new([11, DROP + 8, 11]);
+            b.fill([0, DROP, 0], [10, DROP, 10], "nether_bricks");
+            b.walls([0, DROP + 1, 0], [10, DROP + 6, 10], "nether_bricks");
+            b.fill([1, DROP + 1, 1], [9, DROP + 6, 9], "air");
+            b.fill([0, DROP + 7, 0], [10, DROP + 7, 10], "nether_bricks");
+            for xx in [2, 3, 7, 8] {
+                b.fill([xx, DROP, 2], [xx, DROP, 8], "soul_sand");
+                b.fill([xx, DROP + 1, 2], [xx, DROP + 1, 8], "nether_wart[age=3]");
+            }
+            for i in 0..5 {
+                b.set(5, DROP + 1 + i, 2 + i, "nether_brick_stairs[facing=south]");
+            }
+            b.fill([4, DROP + 1, 0], [6, DROP + 3, 0], "air");
+            b.fill([4, 0, 4], [6, DROP - 1, 6], "nether_bricks");
+            (b.done(), 11, 11)
+        } else {
+            // A corridor with windows, and sometimes a chest.
+            let len = 7 + r.next_int_bound(3) * 2;
+            let mut b = Builder::new([5, DROP + 6, len]);
+            b.fill([0, DROP, 0], [4, DROP, len - 1], "nether_bricks");
+            b.walls([0, DROP + 1, 0], [4, DROP + 4, len - 1], "nether_bricks");
+            b.fill([1, DROP + 1, 0], [3, DROP + 4, len - 1], "air");
+            b.fill([0, DROP + 5, 0], [4, DROP + 5, len - 1], "nether_bricks");
+            for i in (2..len - 1).step_by(3) {
+                b.set(0, DROP + 2, i, "nether_brick_fence");
+                b.set(4, DROP + 2, i, "nether_brick_fence");
+            }
+            if r.next_float() < 0.5 {
+                b.chest(1, DROP + 1, len / 2, "chest[facing=east]", "nether_bridge");
+            }
+            b.fill([1, 0, len / 2], [3, DROP - 1, len / 2], "nether_bricks");
+            (b.done(), len, 5)
+        };
+        let (cx, cy, cz) = at;
+        let (ex, ez) = (cx + dx * (len - 1), cz + dz * (len - 1));
+        let half = w / 2;
+        let (sx, sz) = (dz.abs() * half, dx.abs() * half);
+        let bb = (cx.min(ex) - sx, cz.min(ez) - sz, cx.max(ex) + sx, cz.max(ez) + sz);
+        if boxes.iter().any(|o| bb.0 <= o.2 && bb.2 >= o.0 && bb.1 <= o.3 && bb.3 >= o.1) {
+            continue;
+        }
+        boxes.push(bb);
+        put(&mut pieces, t, (cx, cy - DROP, cz), dir, w);
+        ends.push(((ex + dx, cy, ez + dz), dir, depth + 1));
+        if r.next_float() < 0.35 {
+            let turn = (dir + if r.next_float() < 0.5 { 1 } else { 3 }) % 4;
+            let (tx, tz) = dirs[turn as usize];
+            ends.push(((cx + dx * (len / 2) + tx * (half + 1), cy, cz + dz * (len / 2) + tz * (half + 1)), turn, depth + 1));
+        }
+    }
+    pieces
+}
+
+/// An end city: a purpur tower of several floors with an end rod on top,
+/// and now and then an end ship moored beside it (with elytra aboard).
+pub fn end_city(r: &mut Xoroshiro) -> Arc<Template> {
+    let floors = 3 + r.next_int_bound(3);
+    let ship = r.next_float() < 0.4;
+    let tower_h = floors * 5 + 3;
+    let mut b = Builder::new([if ship { 36 } else { 13 }, tower_h + 6, 13]);
+    for f in 0..floors {
+        let y0 = f * 5;
+        let (lo, hi) = if f == 0 { (0, 12) } else { (1, 11) };
+        b.fill([lo, y0, lo], [hi, y0, hi], "purpur_block");
+        b.walls([lo, y0 + 1, lo], [hi, y0 + 4, hi], "purpur_block");
+        b.fill([lo + 1, y0 + 1, lo + 1], [hi - 1, y0 + 4, hi - 1], "air");
+        for (px, pz) in [(lo, lo), (hi, lo), (lo, hi), (hi, hi)] {
+            b.fill([px, y0 + 1, pz], [px, y0 + 4, pz], "purpur_pillar[axis=y]");
+        }
+        // Windows and a way up.
+        b.fill([6, y0 + 2, lo], [6, y0 + 3, lo], "magenta_stained_glass");
+        b.fill([lo, y0 + 2, 6], [lo, y0 + 3, 6], "magenta_stained_glass");
+        b.fill([hi - 1, y0 + 1, 6], [hi - 1, y0 + 5, 6], "ladder[facing=west]");
+        b.set(hi - 1, y0 + 5, 6, "ladder[facing=west]");
+        if f + 1 < floors {
+            b.set(hi - 1, y0 + 5, 6, "air");
+        }
+        b.set(3, y0 + 4, 3, "end_rod[facing=down]");
+    }
+    let top = floors * 5;
+    b.fill([2, top, 2], [10, top, 10], "purpur_block");
+    b.fill([3, top + 1, 3], [9, top + 1, 9], "purpur_slab[type=bottom]");
+    b.set(6, top + 2, 6, "end_rod[facing=up]");
+    b.set(6, top + 3, 6, "end_rod[facing=up]");
+    b.fill([5, 1, 0], [7, 3, 0], "air");
+    b.chest(3, top - 4, 9, "chest[facing=east]", "end_city_treasure");
+    if ship {
+        // The ship, level with the top floor, reached by a bridge.
+        let deck = top - 5;
+        b.fill([13, deck, 5], [17, deck, 7], "purpur_block");
+        let (sx, sl) = (18, 17);
+        for i in 0..sl {
+            let half = if i < 3 || i > sl - 4 { 1 } else { 3 };
+            b.fill([sx + i, deck - 1, 6 - half], [sx + i, deck - 1, 6 + half], "purpur_block");
+            b.fill([sx + i, deck, 6 - half], [sx + i, deck, 6 - half], "purpur_block");
+            b.fill([sx + i, deck, 6 + half], [sx + i, deck, 6 + half], "purpur_block");
+            b.fill([sx + i, deck - 2, 6 - half + 1], [sx + i, deck - 2, 6 + half - 1], "obsidian");
+        }
+        b.fill([sx + 8, deck, 6], [sx + 8, deck + 6, 6], "purpur_pillar[axis=y]");
+        b.fill([sx + 6, deck + 3, 6], [sx + 10, deck + 5, 6], "black_wool");
+        b.chest(sx + 13, deck, 5, "chest[facing=north]", "oxidemc/end_ship");
+        b.chest(sx + 13, deck, 7, "chest[facing=south]", "end_city_treasure");
+        b.set(sx + 1, deck, 6, "dragon_head[rotation=4]");
+    }
+    b.done()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,6 +815,8 @@ mod tests {
         assert!(sh.len() >= 3);
         assert!(ocean_monument().blocks.len() > 5000);
         assert!(woodland_mansion(&mut r).blocks.len() > 3000);
+        assert!(fortress(0, 60, 0, &mut r).len() >= 2);
+        assert!(end_city(&mut r).blocks.len() > 500);
         let m = mineshaft(0, 20, 0, &mut r);
         assert!(m.len() >= 2);
         // No two corridors in the same place.

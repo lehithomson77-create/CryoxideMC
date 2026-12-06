@@ -221,6 +221,7 @@ pub enum Cause {
     Mob(&'static str),
     Explosion,
     Lava,
+    Fire,
     Drown,
     Generic,
 }
@@ -233,6 +234,7 @@ impl Cause {
             Cause::Starve => format!("{name} starved to death"),
             Cause::Explosion => format!("{name} was blown up by Creeper"),
             Cause::Lava => format!("{name} tried to swim in lava"),
+            Cause::Fire => format!("{name} went up in flames"),
             Cause::Drown => format!("{name} drowned"),
             Cause::Mob(kind) => {
                 let mut c = kind.chars();

@@ -100,6 +100,9 @@ enum StartY {
 enum Kind {
     Jigsaw { start_pool: String, size: u32, max_dist: i32, start_jigsaw: Option<String>, start: StartY, aliases: Vec<Value> },
     Stronghold,
+    Fortress,
+    EndCity,
+    NetherFossil,
     Monument,
     Mansion,
     BuriedTreasure,
@@ -235,6 +238,15 @@ impl Structures {
                         reach = reach.max(8);
                         Kind::Stronghold
                     }
+                    "fortress" => {
+                        reach = reach.max(6);
+                        Kind::Fortress
+                    }
+                    "end_city" => {
+                        reach = reach.max(3);
+                        Kind::EndCity
+                    }
+                    "nether_fossil" => Kind::NetherFossil,
                     "ocean_monument" => {
                         reach = reach.max(4);
                         Kind::Monument
@@ -424,6 +436,12 @@ impl Structures {
                 Kind::Stronghold => {
                     let y = (5 + r.next_int_bound(30)).min(ground - 20);
                     crate::world::gen::builtin::stronghold(bx, y, bz, &mut r)
+                }
+                Kind::Fortress => crate::world::gen::builtin::fortress(bx, 48 + r.next_int_bound(20), bz, &mut r),
+                Kind::EndCity => place(Some(crate::world::gen::builtin::end_city(&mut r)), ground - 1, false),
+                Kind::NetherFossil => {
+                    let t = self.pick_template("nether_fossils", &|_| true, &mut r);
+                    single(t, ground - 1)
                 }
                 Kind::Monument => place(Some(crate::world::gen::builtin::ocean_monument()), (ground - 1).min(g.sea_level - 24), false),
                 Kind::Mansion => place(Some(crate::world::gen::builtin::woodland_mansion(&mut r)), ground - 1, true),

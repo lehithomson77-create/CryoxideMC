@@ -94,9 +94,17 @@ pub fn roll_table(table: &Value, r: &mut Xoroshiro) -> Vec<ItemStack> {
 /// Fills `slots` from a table (e.g. "chests/desert_pyramid"), scattered as
 /// the game does. False if the table isn't known.
 pub fn fill(table: &str, slots: &mut [Option<ItemStack>], seed: u64) -> bool {
-    let Some(t) = tables().lock().ok().and_then(|m| m.get(table).cloned()) else { return false };
+    // An end ship's chest: its treasure, and the elytra.
+    let ship = table == "oxidemc/end_ship";
+    let real = if ship { "chests/end_city_treasure" } else { table };
+    let Some(t) = tables().lock().ok().and_then(|m| m.get(real).cloned()) else { return false };
     let mut r = Xoroshiro::from_seed(seed);
-    let items = roll_table(&t, &mut r);
+    let mut items = roll_table(&t, &mut r);
+    if ship {
+        if let Some(e) = crate::proto::registries::ITEMS.iter().position(|i| *i == "elytra") {
+            items.insert(0, crate::survival::stack(e as u16, 1));
+        }
+    }
     let mut free: Vec<usize> = (0..slots.len()).filter(|i| slots[*i].is_none()).collect();
     for s in items {
         if free.is_empty() {

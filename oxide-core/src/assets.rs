@@ -1082,6 +1082,13 @@ impl<'z> Builder<'z> {
             ]);
             return Some((vec![lid, base], 0));
         }
+        if name == "end_portal" || name == "end_gateway" {
+            // A starry surface (the game draws it with a special effect).
+            let t = if self.zip.has("assets/minecraft/textures/entity/end_portal.png") { "entity/end_portal" } else { "block/obsidian" };
+            let face = self.skin(t, 0, 0, 16, 16, 0);
+            let top = hand_box([0.0, 12.0, 0.0], [16.0, 12.0, 16.0], [face.clone(), face, None, None, None, None]);
+            return Some((vec![top], 0));
+        }
         if let Some((turn, _, _)) = model::sign_frame(name, props) {
             let hanging = name.contains("hanging");
             let wood = name

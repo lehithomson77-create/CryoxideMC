@@ -277,6 +277,18 @@ impl Generator {
     /// worked out from the density alone (for structures beyond this chunk).
     pub fn surface_height(&self, x: i32, z: i32) -> i32 {
         let ctx = Ctx::new(None);
+        // The Nether has a roof: the first floor below it, above the lava.
+        if !self.aquifers {
+            let solid = |y: i32| self.final_density.eval(x, y, z, &ctx) > 0.0;
+            let mut y = self.sea_level + 70;
+            while y > self.sea_level {
+                if !solid(y) && solid(y - 1) {
+                    return y;
+                }
+                y -= 1;
+            }
+            return self.sea_level + 1;
+        }
         let top = (self.min_y + self.height - 1).min(256);
         let mut y = top;
         while y > self.min_y {
