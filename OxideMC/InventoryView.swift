@@ -302,7 +302,7 @@ struct InventoryScreen: View {
                         slot(1)
                         slot(2)
                     }
-                    LoomPatterns(options: inv.loomOptions, chosen: inv.loomChosen) { engine.loomPick($0) }
+                    LoomPatterns(options: inv.loomOptions, chosen: inv.loomChosen, icons: engine.loomIcons) { engine.loomPick($0) }
                     Image(systemName: "arrow.right").foregroundStyle(.black.opacity(0.6)).padding(.top, 50)
                     slot(3)
                 }
@@ -523,6 +523,7 @@ struct LoomOption: Equatable {
 struct LoomPatterns: View {
     let options: [LoomOption]
     let chosen: String?
+    var icons: [String: UIImage] = [:]
     let pick: (String) -> Void
 
     var body: some View {
@@ -533,19 +534,28 @@ struct LoomPatterns: View {
                     .frame(width: 190, height: 130)
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 4)], spacing: 4) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: icons.isEmpty ? 88 : 30), spacing: 4)], spacing: 4) {
                         ForEach(options, id: \.id) { o in
                             Button { pick(o.id) } label: {
-                                Text(o.name)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.center)
-                                    .frame(maxWidth: .infinity, minHeight: 30)
-                                    .padding(2)
-                                    .background(RoundedRectangle(cornerRadius: 3).fill(o.id == chosen ? Color.orange.opacity(0.8) : Color(white: 0.62)))
-                                    .foregroundStyle(.black)
+                                Group {
+                                    if let icon = icons[o.id] {
+                                        // The pattern itself, pixel for pixel.
+                                        Image(uiImage: icon).interpolation(.none).resizable()
+                                            .frame(width: 20, height: 40)
+                                    } else {
+                                        Text(o.name)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.center)
+                                            .frame(maxWidth: .infinity, minHeight: 30)
+                                    }
+                                }
+                                .padding(3)
+                                .background(RoundedRectangle(cornerRadius: 3).fill(o.id == chosen ? Color.orange.opacity(0.8) : Color(white: 0.62)))
+                                .foregroundStyle(.black)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(o.name)
                             .accessibilityAddTraits(o.id == chosen ? .isSelected : [])
                         }
                     }

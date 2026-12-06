@@ -61,6 +61,8 @@ pub enum Event {
         message: Option<String>,
         error: Option<String>,
     },
+    /// Pictures of the loom's patterns: (pattern, RGBA 20×40, base64).
+    LoomIcons { icons: Vec<(String, String)> },
     /// How changing the player's skin went.
     SkinResult { ok: bool, message: String },
     /// Write on the sign just placed (or tapped).

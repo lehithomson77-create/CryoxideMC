@@ -1072,6 +1072,7 @@ impl LocalWorld {
             return true;
         }
         if name == "loom" {
+            emit_loom_icons();
             if let Ok(mut inv) = game.inventory.lock() {
                 let mut w = Window::new(LOOM, "loom", "Loom", 4);
                 loom_update(&mut w);
@@ -3898,6 +3899,40 @@ fn unescape(s: &str) -> String {
         }
     }
     out
+}
+
+/// The loom's pattern pictures, from the game's own textures: the flag part
+/// of each, dark on a light banner (sent once).
+fn emit_loom_icons() {
+    static SENT: AtomicBool = AtomicBool::new(false);
+    if SENT.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(|| {
+        let Some(data) = crate::assets::read_jar() else {
+            SENT.store(false, Ordering::SeqCst);
+            return;
+        };
+        let Ok(archive) = crate::assets::Archive::new(data) else { return };
+        let mut icons = Vec::new();
+        for p in crate::world::banner::all() {
+            let Some(img) = archive.read(&format!("assets/minecraft/textures/entity/banner/{p}.png")).and_then(|d| crate::assets::decode_png(&d).ok()) else { continue };
+            let k = (img.width / 64).max(1);
+            let mut out = Vec::with_capacity(20 * 40 * 4);
+            for y in 0..40u32 {
+                for x in 0..20u32 {
+                    let (sx, sy) = ((1 + x) * k, (1 + y) * k);
+                    let i = ((sy * img.width + sx) * 4) as usize;
+                    let a = img.rgba.get(i + 3).copied().unwrap_or(0) as u32;
+                    // Light banner, the pattern in dark grey over it.
+                    let shade = (230 - a * 180 / 255) as u8;
+                    out.extend_from_slice(&[shade, shade, shade, 255]);
+                }
+            }
+            icons.push((p.to_string(), crate::social::base64(&out)));
+        }
+        emit(Event::LoomIcons { icons });
+    });
 }
 
 /// The pattern picked in the loom.

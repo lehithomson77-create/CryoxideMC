@@ -108,6 +108,8 @@ final class Engine: ObservableObject {
     @Published var deathMessage: String?
     /// A sign being written on.
     @Published var signEdit: SignEdit?
+    /// Pictures of the loom's patterns, by pattern.
+    @Published var loomIcons: [String: UIImage] = [:]
     /// The OxideMC friends service (when Config has its address).
     @Published var oxideFriends: [OxideFriendEntry] = []
     @Published var friendRequests: [(uuid: String, name: String)] = []
@@ -533,6 +535,12 @@ final class Engine: ObservableObject {
                         pendingInvite = inv
                     }
                 }
+            }
+        case "loom_icons":
+            for pair in event["icons"] as? [[Any]] ?? [] {
+                guard pair.count == 2, let id = pair[0] as? String, let b64 = pair[1] as? String,
+                      let data = Data(base64Encoded: b64), data.count == 20 * 40 * 4 else { continue }
+                loomIcons[id] = UIImage.fromRGBA(data, width: 20, height: 40)
             }
         case "skin_result":
             skinBusy = false
