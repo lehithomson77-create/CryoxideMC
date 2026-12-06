@@ -125,6 +125,10 @@ pub enum Pred {
 
 #[derive(Clone, Debug)]
 pub enum Placement {
+    /// Spots on the floor of each layer of a cave world (the Nether).
+    Layers(IntP),
+    /// Move up or down until the next block is solid (ceilings, floors).
+    Scan { up: bool, max: i32 },
     Count(IntP),
     Rarity(u32),
     InSquare,
@@ -207,6 +211,30 @@ pub enum Feature {
     DesertWell,
     /// One of these saved pieces (fossils), turned at random.
     Templates(Vec<Arc<super::structure::Template>>),
+    /// Crimson and warped "trees": a stem and a cap with lights in it.
+    HugeFungus { stem: u16, hat: u16, decor: u16 },
+    /// Glowstone hanging in clumps from the ceiling.
+    Glowstone,
+    /// Vines hanging down from the ceiling (weeping) or growing up (twisting).
+    Vines { body: u16, tip: u16, up: bool },
+    /// Short basalt columns in clusters.
+    BasaltColumns { reach: IntP, height: IntP },
+    /// A pillar of basalt from floor to ceiling.
+    BasaltPillar,
+    /// Roots, fungi and sprouts on the forest floor.
+    NetherPlants { state: StateP, spread: i32 },
+    /// A fluid block in a wall (lava springs).
+    Spring { state: u16 },
+    /// A pool with a rim (basalt deltas).
+    Delta { contents: u16, rim: u16, size: IntP },
+    /// Blobs of one block swapped for another.
+    ReplaceBlobs { target: u16, state: u16, radius: IntP },
+    /// The End's obsidian pillars round the middle.
+    EndSpikes,
+    /// A little floating island of end stone.
+    EndIsland,
+    /// A chorus plant on end stone.
+    Chorus,
     Nothing,
 }
 
@@ -264,6 +292,34 @@ impl Placed {
             let mut next = Vec::new();
             for &(x, y, z) in &spots {
                 match m {
+                    Placement::Layers(n) => {
+                        // Floors in this chunk: open air on top of something solid.
+                        let (bx, bz) = (x.div_euclid(16) * 16, z.div_euclid(16) * 16);
+                        for _ in 0..n.sample(r).clamp(0, 64) {
+                            let (fx, fz) = (bx + r.next_int_bound(16), bz + r.next_int_bound(16));
+                            let floors: Vec<i32> = (a.min_y() + 1..a.min_y() + a.world_height() - 1)
+                                .filter(|&fy| a.get(fx, fy, fz).map_or(false, |s| a.is_air(s)) && a.get(fx, fy - 1, fz).map_or(false, |s| a.is_solid(s)))
+                                .collect();
+                            if !floors.is_empty() {
+                                next.push((fx, floors[r.next_int_bound(floors.len() as i32) as usize], fz));
+                            }
+                        }
+                    }
+                    Placement::Scan { up, max } => {
+                        let step = if *up { 1 } else { -1 };
+                        let mut yy = y;
+                        for _ in 0..*max {
+                            let next_block = a.get(x, yy + step, z);
+                            match next_block {
+                                Some(s) if a.is_solid(s) => {
+                                    next.push((x, yy, z));
+                                    break;
+                                }
+                                Some(_) => yy += step,
+                                None => break,
+                            }
+                        }
+                    }
                     Placement::Count(n) => {
                         for _ in 0..n.sample(r).clamp(0, 256) {
                             next.push((x, y, z));
@@ -449,8 +505,240 @@ fn place_feature(f: &Feature, a: &mut dyn Area, r: &mut Xoroshiro, (x, y, z): (i
                 a.set(x + w[0], y + w[1], z + w[2], super::structure::rotate_state(*state, rot));
             }
         }
+        Feature::HugeFungus { stem, hat, decor } => {
+            let base = a.get(x, y - 1, z);
+            if !base.map_or(false, |s| a.is_solid(s)) {
+                return;
+            }
+            let h = 4 + r.next_int_bound(9);
+            for i in 0..h {
+                if a.get(x, y + i, z).map_or(true, |s| !a.is_air(s) && !a.is_replaceable(s)) {
+                    return;
+                }
+            }
+            for i in 0..h {
+                a.set(x, y + i, z, *stem);
+            }
+            let top = y + h;
+            let radius: i32 = if h > 8 { 3 } else { 2 };
+            for dy in -3..=0 {
+                let rr = if dy == 0 { radius - 1 } else { radius };
+                for dx in -rr..=rr {
+                    for dz in -rr..=rr {
+                        let edge = dx.abs() == rr || dz.abs() == rr;
+                        if dy < 0 && !edge && !(dy == -1 && r.next_float() < 0.2) {
+                            continue;
+                        }
+                        let (px, py, pz) = (x + dx, top + dy, z + dz);
+                        if a.get(px, py, pz).map_or(true, |s| !a.is_air(s)) {
+                            continue;
+                        }
+                        let lit = r.next_float() < 0.08;
+                        a.set(px, py, pz, if lit { *decor } else { *hat });
+                    }
+                }
+            }
+            a.set(x, top, z, *hat);
+        }
+        Feature::Glowstone => {
+            if !a.get(x, y + 1, z).map_or(false, |s| a.is_solid(s)) || !a.get(x, y, z).map_or(false, |s| a.is_air(s)) {
+                return;
+            }
+            let glow = a.special("glowstone");
+            a.set(x, y, z, glow);
+            for _ in 0..150 {
+                let (px, py, pz) = (x + r.next_int_bound(8) - r.next_int_bound(8), y - r.next_int_bound(12), z + r.next_int_bound(8) - r.next_int_bound(8));
+                if !a.get(px, py, pz).map_or(false, |s| a.is_air(s)) {
+                    continue;
+                }
+                let touching = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+                    .iter()
+                    .filter(|(dx, dy, dz)| a.get(px + dx, py + dy, pz + dz) == Some(glow))
+                    .count();
+                if touching == 1 {
+                    a.set(px, py, pz, glow);
+                }
+            }
+        }
+        Feature::Vines { body, tip, up } => {
+            let step = if *up { 1 } else { -1 };
+            for _ in 0..20 {
+                let (px, pz) = (x + r.next_int_bound(7) - 3, z + r.next_int_bound(7) - 3);
+                // Start under a ceiling (or on a floor).
+                let mut py = y + r.next_int_bound(5) - 2;
+                if !a.get(px, py, pz).map_or(false, |s| a.is_air(s)) || !a.get(px, py - step, pz).map_or(false, |s| a.is_solid(s)) {
+                    continue;
+                }
+                let len = 1 + r.next_int_bound(if *up { 12 } else { 8 });
+                for i in 0..len {
+                    let free = a.get(px, py + step, pz).map_or(false, |s| a.is_air(s));
+                    let last = i == len - 1 || !free;
+                    a.set(px, py, pz, if last { *tip } else { *body });
+                    if last {
+                        break;
+                    }
+                    py += step;
+                }
+            }
+        }
+        Feature::BasaltColumns { reach, height } => {
+            let basalt = a.special("basalt");
+            let reach = reach.sample(r).max(1);
+            for _ in 0..(reach * 2) {
+                let (px, pz) = (x + r.next_int_bound(reach * 2 + 1) - reach, z + r.next_int_bound(reach * 2 + 1) - reach);
+                let mut py = y;
+                while py > a.min_y() && a.get(px, py - 1, pz).map_or(false, |s| a.is_air(s)) {
+                    py -= 1;
+                }
+                for i in 0..height.sample(r).max(1) {
+                    if a.get(px, py + i, pz).map_or(false, |s| a.is_air(s)) {
+                        a.set(px, py + i, pz, basalt);
+                    }
+                }
+            }
+        }
+        Feature::BasaltPillar => {
+            let basalt = a.special("basalt");
+            let mut py = y;
+            while py < a.min_y() + a.world_height() - 1 && a.get(x, py, z).map_or(false, |s| a.is_air(s)) {
+                a.set(x, py, z, basalt);
+                py += 1;
+            }
+        }
+        Feature::NetherPlants { state, spread } => {
+            for _ in 0..(spread * spread * 2).max(8) {
+                let (px, pz) = (x + r.next_int_bound(spread * 2 + 1) - spread, z + r.next_int_bound(spread * 2 + 1) - spread);
+                let py = y + r.next_int_bound(5) - 2;
+                if a.get(px, py, pz).map_or(false, |s| a.is_air(s)) && a.get(px, py - 1, pz).map_or(false, |s| a.is_solid(s)) {
+                    let s = state.pick(r);
+                    a.set(px, py, pz, s);
+                }
+            }
+        }
+        Feature::Spring { state } => {
+            let solid_sides = [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0), (0, 1, 0)]
+                .iter()
+                .filter(|(dx, dy, dz)| a.get(x + dx, y + dy, z + dz).map_or(false, |s| a.is_solid(s)))
+                .count();
+            if solid_sides >= 5 && a.get(x, y, z).map_or(false, |s| a.is_solid(s) || a.is_air(s)) {
+                a.set(x, y, z, *state);
+            }
+        }
+        Feature::Delta { contents, rim, size } => {
+            let rr = size.sample(r).clamp(1, 8);
+            for dx in -rr..=rr {
+                for dz in -rr..=rr {
+                    let d = dx * dx + dz * dz;
+                    if d > rr * rr {
+                        continue;
+                    }
+                    let (px, pz) = (x + dx, z + dz);
+                    let below = a.get(px, y - 1, pz);
+                    if !below.map_or(false, |s| a.is_solid(s)) {
+                        continue;
+                    }
+                    let edge = d > (rr - 1) * (rr - 1);
+                    a.set(px, y - 1, pz, if edge { *rim } else { *contents });
+                }
+            }
+        }
+        Feature::ReplaceBlobs { target, state, radius } => {
+            let rr = radius.sample(r).clamp(1, 7);
+            for dx in -rr..=rr {
+                for dy in -rr..=rr {
+                    for dz in -rr..=rr {
+                        if dx * dx + dy * dy + dz * dz <= rr * rr && a.get(x + dx, y + dy, z + dz) == Some(*target) {
+                            a.set(x + dx, y + dy, z + dz, *state);
+                        }
+                    }
+                }
+            }
+        }
+        Feature::EndSpikes => {
+            for (cx, cz, radius, height, caged) in end_spikes() {
+                for dx in -radius..=radius {
+                    for dz in -radius..=radius {
+                        if dx * dx + dz * dz > radius * radius + 1 {
+                            continue;
+                        }
+                        let (px, pz) = (cx + dx, cz + dz);
+                        for py in 0..height {
+                            a.set(px, py, pz, a.special("obsidian"));
+                        }
+                    }
+                }
+                a.set(cx, height, cz, a.special("bedrock"));
+                if caged {
+                    let bars = a.special("iron_bars");
+                    for dx in -2i32..=2 {
+                        for dz in -2i32..=2 {
+                            for dy in 0..=3 {
+                                let edge = dx.abs() == 2 || dz.abs() == 2 || dy == 3;
+                                if edge {
+                                    a.set(cx + dx, height + dy, cz + dz, bars);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Feature::EndIsland => {
+            let stone = a.special("end_stone");
+            let mut radius = 2.0 + r.next_float() * 2.0;
+            let mut py = y;
+            while radius > 0.5 {
+                let ri = radius.ceil() as i32;
+                for dx in -ri..=ri {
+                    for dz in -ri..=ri {
+                        if ((dx * dx + dz * dz) as f32) <= (radius + 1.0) * (radius + 1.0) {
+                            a.set(x + dx, py, z + dz, stone);
+                        }
+                    }
+                }
+                radius -= 1.0 + r.next_float() * 0.5;
+                py -= 1;
+            }
+        }
+        Feature::Chorus => {
+            let stone = a.special("end_stone");
+            if a.get(x, y - 1, z) != Some(stone) {
+                return;
+            }
+            let (plant, flower) = (a.special("chorus_plant"), a.special("chorus_flower"));
+            let mut tips = vec![(x, y, z, 0)];
+            while let Some((px, py, pz, depth)) = tips.pop() {
+                let h = 1 + r.next_int_bound(4);
+                for i in 0..h {
+                    a.set(px, py + i, pz, plant);
+                }
+                let top = py + h;
+                if depth < 3 && r.next_float() < 0.7 {
+                    for _ in 0..1 + r.next_int_bound(3) {
+                        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][r.next_int_bound(4) as usize];
+                        a.set(px + dx, top - 1, pz + dz, plant);
+                        tips.push((px + dx, top, pz + dz, depth + 1));
+                    }
+                } else {
+                    a.set(px, top, pz, flower);
+                }
+            }
+        }
         Feature::Nothing => {}
     }
+}
+
+/// The End's pillars: (x, z, radius, height, caged), ten round the middle.
+pub fn end_spikes() -> Vec<(i32, i32, i32, i32, bool)> {
+    (0..10)
+        .map(|i| {
+            let angle = 2.0 * (-std::f64::consts::PI + std::f64::consts::PI / 10.0 * i as f64);
+            let (x, z) = ((42.0 * angle.cos()).floor() as i32, (42.0 * angle.sin()).floor() as i32);
+            // A fixed shuffle of sizes (each world's differs in the game).
+            let k = [3, 7, 1, 9, 5, 0, 8, 2, 6, 4][i];
+            (x, z, 2 + k / 3, 76 + k * 3, k == 1 || k == 2)
+        })
+        .collect()
 }
 
 /// A small sandstone well, as found in deserts.

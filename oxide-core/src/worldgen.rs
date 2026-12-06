@@ -416,7 +416,7 @@ impl<'z> Loader<'z> {
     fn placement(&mut self, m: &Value) -> Placement {
         match short(m.get("type").and_then(|t| t.as_str()).unwrap_or("")) {
             "count" => Placement::Count(self.int_p(m.get("count"), 1)),
-            "count_on_every_layer" => Placement::Count(self.int_p(m.get("count"), 1)),
+            "count_on_every_layer" => Placement::Layers(self.int_p(m.get("count"), 1)),
             "rarity_filter" => Placement::Rarity(int(m.get("chance"), 1).max(1) as u32),
             "in_square" => Placement::InSquare,
             "biome" => Placement::Biome,
@@ -440,7 +440,10 @@ impl<'z> Loader<'z> {
                 max: int(m.get("max_inclusive"), i32::MAX),
             },
             "block_predicate_filter" => Placement::Filter(self.pred(m.get("predicate"))),
-            "environment_scan" => Placement::Count(IntP::Const(1)),
+            "environment_scan" => Placement::Scan {
+                up: m.get("direction_of_search").and_then(|d| d.as_str()) == Some("up"),
+                max: int(m.get("max_steps"), 12),
+            },
             _ => Placement::Never,
         }
     }
@@ -562,6 +565,19 @@ impl<'z> Loader<'z> {
             },
             "freeze_top_layer" => Feature::FreezeTop,
             "desert_well" => Feature::DesertWell,
+            "huge_fungus" => Feature::HugeFungus { stem: self.state(c.get("stem_state")), hat: self.state(c.get("hat_state")), decor: self.state(c.get("decor_state")) },
+            "glowstone_blob" => Feature::Glowstone,
+            "weeping_vines" => Feature::Vines { body: s_of("weeping_vines_plant"), tip: s_of("weeping_vines"), up: false },
+            "twisting_vines" => Feature::Vines { body: s_of("twisting_vines_plant"), tip: s_of("twisting_vines"), up: true },
+            "basalt_columns" => Feature::BasaltColumns { reach: self.int_p(c.get("reach"), 1), height: self.int_p(c.get("height"), 1) },
+            "basalt_pillar" => Feature::BasaltPillar,
+            "nether_forest_vegetation" => Feature::NetherPlants { state: self.provider(c.get("state_provider")), spread: int(c.get("spread_width"), 8) },
+            "spring_feature" => Feature::Spring { state: self.state(c.get("state")) },
+            "delta_feature" => Feature::Delta { contents: self.state(c.get("contents")), rim: self.state(c.get("rim")), size: self.int_p(c.get("size"), 3) },
+            "netherrack_replace_blobs" | "replace_blobs" => Feature::ReplaceBlobs { target: self.state(c.get("target")), state: self.state(c.get("state")), radius: self.int_p(c.get("radius"), 3) },
+            "end_spike" => Feature::EndSpikes,
+            "end_island" => Feature::EndIsland,
+            "chorus_plant" => Feature::Chorus,
             "fossil" => {
                 let list = c
                     .get("fossil_structures")
@@ -644,9 +660,15 @@ impl<'z> Loader<'z> {
 
 /// Builds the overworld generator from the game's files.
 pub fn load(zip: &Zip, seed: u64) -> Result<Generator, String> {
+    load_dim(zip, seed, crate::world::gen::Dim::Overworld)
+}
+
+/// Builds a dimension's generator (overworld, Nether or End).
+pub fn load_dim(zip: &Zip, seed: u64, dim: crate::world::gen::Dim) -> Result<Generator, String> {
+    use crate::world::gen::Dim;
     let world = Xoroshiro::from_seed(seed).fork_positional();
     let mut l = Loader { zip, world, dfs: HashMap::new(), noises: HashMap::new(), placed: HashMap::new(), tags: HashMap::new(), blended: None };
-    let settings = l.json("data/minecraft/worldgen/noise_settings/overworld.json").ok_or("The game files have no world settings")?;
+    let settings = l.json(&format!("data/minecraft/worldgen/noise_settings/{}.json", dim.settings())).ok_or("The game files have no world settings")?;
     let noise = settings.get("noise").cloned().unwrap_or(Value::Null);
     let (min_y, height) = (int(noise.get("min_y"), -64), int(noise.get("height"), 384));
     let router = settings.get("noise_router").cloned().ok_or("The world settings have no noise router")?;
@@ -665,7 +687,11 @@ pub fn load(zip: &Zip, seed: u64) -> Result<Generator, String> {
     let info_noise = Arc::new(NormalNoise::named(&l.world, "minecraft:biome_info", -7, &[1.0, 1.0]));
 
     // Biomes and their features.
-    let table = climate::overworld();
+    let table = match dim {
+        Dim::Overworld => climate::overworld(),
+        Dim::Nether => climate::nether(),
+        Dim::End => climate::end(),
+    };
     let names: HashSet<&str> = table.iter().map(|e| e.biome).collect();
     let mut biome_info = HashMap::new();
     let mut carvers: Vec<crate::world::gen::carver::Carver> = Vec::new();
@@ -747,6 +773,8 @@ pub fn load(zip: &Zip, seed: u64) -> Result<Generator, String> {
         snow: s("snow"),
         dirt: s("dirt"),
         structures: None,
+        dim,
+        aquifers: settings.get("aquifers_enabled").and_then(|a| a.as_bool()).unwrap_or(true),
         carvers,
         tunnels: Default::default(),
         start_biomes: Default::default(),
@@ -774,7 +802,7 @@ fn frange(v: Option<&Value>, default: f32) -> crate::world::gen::carver::Range {
 fn carver(v: &Value, min_y: i32, height: i32) -> Option<crate::world::gen::carver::Carver> {
     use crate::world::gen::carver::{Carver, CarverKind, Range};
     let kind = match short(v.get("type").and_then(|t| t.as_str()).unwrap_or("")) {
-        "cave" => CarverKind::Cave,
+        "cave" | "nether_cave" => CarverKind::Cave,
         "canyon" => CarverKind::Canyon,
         _ => return None,
     };
@@ -799,13 +827,35 @@ fn carver(v: &Value, min_y: i32, height: i32) -> Option<crate::world::gen::carve
 
 /// Loads the generator from the downloaded game file, if it's there.
 pub fn from_game_files(seed: u64) -> Result<Generator, String> {
+    from_game_files_dim(seed, crate::world::gen::Dim::Overworld)
+}
+
+/// The structures, shared by every dimension of a world (they keep the game
+/// file open to read building pieces).
+static STRUCTURES: std::sync::Mutex<Option<(u64, Arc<crate::structures::Structures>)>> = std::sync::Mutex::new(None);
+
+pub fn from_game_files_dim(seed: u64, dim: crate::world::gen::Dim) -> Result<Generator, String> {
     let data = crate::assets::read_jar().ok_or("Sign in once so OxideMC can get the game files.")?;
     let archive = crate::assets::Archive::new(data)?;
-    let mut g = load(&archive.zip(), seed)?;
-    // Structures keep the game file open to read building pieces later.
-    let structures = crate::structures::Structures::load(archive, seed);
+    let mut g = load_dim(&archive.zip(), seed, dim)?;
+    let cached = STRUCTURES.lock().ok().and_then(|s| s.as_ref().filter(|(s0, _)| *s0 == seed).map(|(_, st)| st.clone()));
+    let structures = match cached {
+        Some(s) => s,
+        None => {
+            let s = Arc::new(crate::structures::Structures::load(archive, seed));
+            if let Ok(mut slot) = STRUCTURES.lock() {
+                *slot = Some((seed, s.clone()));
+            }
+            s
+        }
+    };
     if structures.set_count() > 0 {
-        g.structures = Some(Arc::new(structures));
+        g.structures = Some(structures);
     }
     Ok(g)
+}
+
+/// A block's plain state by name (0 if unknown).
+fn s_of(name: &str) -> u16 {
+    state_of(name, &[]).unwrap_or(0)
 }

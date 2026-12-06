@@ -478,6 +478,31 @@ pub fn overworld() -> Vec<Entry> {
 }
 
 /// The biome nearest a climate.
+/// The Nether's five biomes, each at one point of temperature and
+/// humidity (the rest at zero), some nudged further away by an offset.
+pub fn nether() -> Vec<Entry> {
+    let at = |t: f32, h: f32, offset: f32, biome: &'static str| Entry {
+        params: [point(t), point(h), point(0.0), point(0.0), point(0.0), point(0.0)],
+        offset: q(offset),
+        biome,
+    };
+    vec![
+        at(0.0, 0.0, 0.0, "nether_wastes"),
+        at(0.0, -0.5, 0.0, "soul_sand_valley"),
+        at(0.4, 0.0, 0.0, "crimson_forest"),
+        at(0.0, 0.5, 0.375, "warped_forest"),
+        at(-0.5, 0.0, 0.175, "basalt_deltas"),
+    ]
+}
+
+/// The End's biomes (picked from the islands, not from these numbers).
+pub fn end() -> Vec<Entry> {
+    ["the_end", "end_highlands", "end_midlands", "small_end_islands", "end_barrens"]
+        .iter()
+        .map(|b| Entry { params: [point(0.0); 6], offset: 0, biome: b })
+        .collect()
+}
+
 pub fn pick(entries: &[Entry], t: &Target) -> &'static str {
     let v = [t.temperature, t.humidity, t.continentalness, t.erosion, t.depth, t.weirdness];
     let mut best = ("plains", i64::MAX);

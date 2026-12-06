@@ -139,7 +139,7 @@ pub struct Structures {
     sets: Vec<Set>,
     templates: Mutex<HashMap<String, Option<Arc<Template>>>>,
     pools: Mutex<HashMap<String, Option<Arc<Pool>>>>,
-    starts: Mutex<HashMap<(usize, i32, i32), Arc<Vec<Piece>>>>,
+    starts: Mutex<HashMap<(u8, usize, i32, i32), Arc<Vec<Piece>>>>,
 }
 
 fn json(archive: &Archive, path: &str) -> Option<Value> {
@@ -358,7 +358,8 @@ impl Structures {
 
     /// The pieces of one set's structure starting at chunk (`px`, `pz`).
     fn start(&self, g: &Generator, si: usize, px: i32, pz: i32) -> Arc<Vec<Piece>> {
-        if let Some(s) = self.starts.lock().ok().and_then(|m| m.get(&(si, px, pz)).cloned()) {
+        let d = g.dim as u8;
+        if let Some(s) = self.starts.lock().ok().and_then(|m| m.get(&(d, si, px, pz)).cloned()) {
             return s;
         }
         let set = &self.sets[si];
@@ -454,7 +455,7 @@ impl Structures {
             if m.len() > 4096 {
                 m.clear();
             }
-            m.insert((si, px, pz), pieces.clone());
+            m.insert((d, si, px, pz), pieces.clone());
         }
         pieces
     }

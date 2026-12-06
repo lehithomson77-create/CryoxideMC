@@ -56,6 +56,11 @@ pub struct Generator {
     pub snow: u16,
     pub dirt: u16,
     pub structures: Option<Arc<dyn StructureSource>>,
+    /// Which dimension this makes.
+    pub dim: super::Dim,
+    /// Water in caves below the sea line only where open to the sky (the
+    /// overworld); without, every hollow below it fills (the Nether).
+    pub aquifers: bool,
     /// Caves and ravines (the game's configured carvers).
     pub carvers: Vec<super::carver::Carver>,
     pub tunnels: super::carver::TunnelCache,
@@ -286,6 +291,24 @@ impl Generator {
 
     /// The biome at a block (sampled at quarter resolution, like the game).
     pub fn biome(&self, x: i32, y: i32, z: i32) -> &'static str {
+        if self.dim == super::Dim::End {
+            // The main island in the middle; out beyond, by how much land
+            // the islands make there.
+            let (cx, cz) = ((x >> 4) as i64, (z >> 4) as i64);
+            if cx * cx + cz * cz <= 4096 {
+                return "the_end";
+            }
+            let h = super::density::end_islands_at(((x >> 4) * 2 + 1) * 8, ((z >> 4) * 2 + 1) * 8);
+            return if h > 0.25 {
+                "end_highlands"
+            } else if h >= -0.0625 {
+                "end_midlands"
+            } else if h < -0.21875 {
+                "small_end_islands"
+            } else {
+                "end_barrens"
+            };
+        }
         let ctx = Ctx::new(None);
         let t = self.climate_at((x >> 2) << 2, (y >> 2) << 2, (z >> 2) << 2, &ctx);
         climate::pick(&self.biomes, &t)
@@ -317,9 +340,11 @@ impl Generator {
                     let state = if d > 0.0 {
                         open = false;
                         self.default_block
-                    } else if y < self.sea_level && open {
+                    } else if y < self.sea_level && (open || !self.aquifers) {
+                        // No aquifers (the Nether): every hollow below the
+                        // sea line is the sea (of lava).
                         self.default_fluid
-                    } else if y < lava_level {
+                    } else if y < lava_level && self.aquifers {
                         self.lava
                     } else {
                         0
@@ -337,8 +362,12 @@ impl Generator {
             for gx in 0..4 {
                 let (x, z) = (bx + gx * 4, bz + gz * 4);
                 let y = area.height(Heightmap::OceanFloor, x + 2, z + 2);
-                let t = self.climate_at(x, (y >> 2) << 2, z, &cctx);
-                area.biomes[(gz * 4 + gx) as usize] = climate::pick(&self.biomes, &t);
+                area.biomes[(gz * 4 + gx) as usize] = if self.dim == crate::world::gen::Dim::End {
+                    self.biome(x, y, z)
+                } else {
+                    let t = self.climate_at(x, (y >> 2) << 2, z, &cctx);
+                    climate::pick(&self.biomes, &t)
+                };
             }
         }
 
@@ -571,6 +600,8 @@ mod tests {
             snow: s("snow"),
             dirt: s("dirt"),
             structures: None,
+            dim: crate::world::gen::Dim::Overworld,
+            aquifers: true,
             carvers: Vec::new(),
             tunnels: Default::default(),
             start_biomes: Default::default(),
