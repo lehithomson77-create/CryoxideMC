@@ -117,4 +117,5 @@ pub mod play_cb {
     pub const SOUND_ENTITY: i32 = 0x76;
     pub const SET_EQUIPMENT: i32 = 0x68;
     pub const ANIMATE: i32 = 0x02;
+    pub const PLAYER_INFO_REMOVE: i32 = 0x46;
 }

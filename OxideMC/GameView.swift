@@ -361,6 +361,7 @@ struct GameView: View {
         GeometryReader { geo in
             ZStack {
                 MetalView().ignoresSafeArea()
+                NameTags()
 
                 // Anywhere that isn't a button: drag to look, tap to place,
                 // hold to break.
@@ -488,14 +489,41 @@ struct GameView: View {
     private var pauseMenu: some View {
         ZStack {
             Color.black.opacity(0.6).ignoresSafeArea()
-            VStack(spacing: 10) {
-                Text("Game paused").font(.system(size: 28, weight: .bold)).foregroundStyle(.white).padding(.bottom, 6)
-                menuButton("Back to game", prominent: true) { paused = false }
-                menuButton("Edit controls") { editingLayout = true }
-                menuButton("Disconnect") { leave() }
+            HStack(alignment: .top, spacing: 30) {
+                VStack(spacing: 10) {
+                    Text("Game paused").font(.system(size: 28, weight: .bold)).foregroundStyle(.white).padding(.bottom, 6)
+                    menuButton("Back to game", prominent: true) { paused = false }
+                    menuButton("Edit controls") { editingLayout = true }
+                    menuButton(activeIsSingleplayer ? "Save and quit" : "Disconnect") { leave() }
+                }
+                if !engine.players.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Players (\(engine.players.count))").font(.headline).foregroundStyle(.white)
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(engine.players) { p in
+                                    HStack {
+                                        Text(p.name).foregroundStyle(.white)
+                                        Spacer()
+                                        PingBars(ping: p.ping)
+                                    }
+                                    .font(.system(size: 14))
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityLabel("\(p.name), ping \(p.ping) milliseconds")
+                                }
+                            }
+                        }
+                        .frame(width: 220)
+                        .frame(maxHeight: 240)
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.1).opacity(0.85)))
+                }
             }
         }
     }
+
+    private var activeIsSingleplayer: Bool { engine.isSingleplayer }
 
     private func menuButton(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -522,5 +550,64 @@ struct GameView: View {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
         let mask: UIInterfaceOrientationMask = on ? .landscape : .allButUpsideDown
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+    }
+}
+
+
+/// Signal bars for a player's ping, like the game's player list.
+struct PingBars: View {
+    let ping: Int
+    var body: some View {
+        let bars = ping < 0 ? 0 : ping < 150 ? 5 : ping < 300 ? 4 : ping < 600 ? 3 : ping < 1000 ? 2 : 1
+        HStack(alignment: .bottom, spacing: 1.5) {
+            ForEach(0..<5, id: \.self) { i in
+                Rectangle()
+                    .fill(i < bars ? Color.green : Color.gray.opacity(0.5))
+                    .frame(width: 3, height: CGFloat(4 + i * 2))
+            }
+        }
+    }
+}
+
+/// Names floating over other players' heads.
+struct NameTags: View {
+    private struct Tag: Identifiable {
+        let id: Int
+        let x: Double
+        let y: Double
+        let name: String
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            TimelineView(.periodic(from: .now, by: 1.0 / 20.0)) { _ in
+                let tags = read(aspect: Float(geo.size.width / max(geo.size.height, 1)))
+                ZStack {
+                    ForEach(tags) { t in
+                        Text(t.name)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.black.opacity(0.35))
+                            .position(x: t.x * geo.size.width, y: t.y * geo.size.height)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func read(aspect: Float) -> [Tag] {
+        guard let raw = oxide_name_tags(aspect) else { return [] }
+        defer { oxide_free(raw) }
+        guard let data = String(cString: raw).data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return list.enumerated().compactMap { i, d in
+            guard let x = (d["x"] as? NSNumber)?.doubleValue, let y = (d["y"] as? NSNumber)?.doubleValue,
+                  let name = d["name"] as? String else { return nil }
+            return Tag(id: i, x: x, y: y, name: name)
+        }
     }
 }

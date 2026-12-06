@@ -12,6 +12,7 @@ use crate::proto::wire::{Reader, WireError, WireResult};
 #[derive(Clone, Debug)]
 pub struct Entity {
     pub id: i32,
+    pub uuid: u128,
     pub kind: u16,
     /// Where the server says it is.
     pub target: [f64; 3],
@@ -184,6 +185,91 @@ pub fn lp_vec3(r: &mut Reader) -> WireResult<[f64; 3]> {
     Ok([unpack(buffer >> 3), unpack(buffer >> 18), unpack(buffer >> 33)])
 }
 
+/// Someone on the server's player list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerEntry {
+    pub name: String,
+    pub display: Option<String>,
+    pub game_mode: i32,
+    pub latency: i32,
+    pub listed: bool,
+}
+
+/// The server's player list (`player_info_update` / `_remove`).
+#[derive(Default, Debug)]
+pub struct PlayerList {
+    pub players: HashMap<u128, PlayerEntry>,
+}
+
+impl PlayerList {
+    pub fn read_update(&mut self, r: &mut Reader) -> WireResult<()> {
+        let actions = r.u8()?;
+        let bit = |n: u8| actions & (1 << n) != 0;
+        let n = r.varint()?;
+        if n < 0 || n as usize > r.remaining() {
+            return Err(WireError("bad player list".into()));
+        }
+        for _ in 0..n {
+            let id = r.uuid()?;
+            let mut e = self.players.get(&id).cloned().unwrap_or_default();
+            if bit(0) {
+                e.name = r.string(16)?;
+                let props = r.varint()?;
+                for _ in 0..props.clamp(0, 16) {
+                    r.string(64)?;
+                    r.string(32767)?;
+                    if r.bool()? {
+                        r.string(1024)?;
+                    }
+                }
+            }
+            if bit(1) && r.bool()? {
+                r.uuid()?;
+                r.i64()?;
+                r.byte_array()?;
+                r.byte_array()?;
+            }
+            if bit(2) {
+                e.game_mode = r.varint()?;
+            }
+            if bit(3) {
+                e.listed = r.bool()?;
+            }
+            if bit(4) {
+                e.latency = r.varint()?;
+            }
+            if bit(5) {
+                e.display = if r.bool()? {
+                    Some(crate::proto::nbt::component_text(&crate::proto::nbt::read_network(r)?))
+                } else {
+                    None
+                };
+            }
+            if bit(6) {
+                r.varint()?;
+            }
+            if bit(7) {
+                r.bool()?;
+            }
+            self.players.insert(id, e);
+        }
+        Ok(())
+    }
+
+    pub fn read_remove(&mut self, r: &mut Reader) -> WireResult<()> {
+        let n = r.varint()?;
+        for _ in 0..n.clamp(0, 10_000) {
+            let id = r.uuid()?;
+            self.players.remove(&id);
+        }
+        Ok(())
+    }
+
+    pub fn name(&self, uuid: u128) -> Option<&str> {
+        self.players.get(&uuid).map(|p| p.name.as_str())
+    }
+}
+
 /// Every entity the server has told us about.
 #[derive(Default)]
 pub struct Entities {
@@ -198,7 +284,7 @@ impl Entities {
     /// `add_entity`.
     pub fn read_add(&mut self, r: &mut Reader) -> WireResult<()> {
         let id = r.varint()?;
-        let _uuid = r.uuid()?;
+        let uuid = r.uuid()?;
         let kind = r.varint()?;
         let pos = vec3(r)?;
         let _velocity = lp_vec3(r)?;
@@ -209,7 +295,7 @@ impl Entities {
         if kind < 0 || kind as usize >= ENTITY_TYPES.len() {
             return Err(WireError("unknown entity type".into()));
         }
-        self.list.insert(id, Entity { id, kind: kind as u16, target: pos, pos, prev: pos, yaw, pitch, head_yaw });
+        self.list.insert(id, Entity { id, uuid, kind: kind as u16, target: pos, pos, prev: pos, yaw, pitch, head_yaw });
         Ok(())
     }
 
@@ -503,6 +589,26 @@ mod tests {
         let mut out = Vec::new();
         es.mesh(&World::new(0, 256), [0.5, 65.6, 0.5], 1.0, &mut out);
         assert_eq!(out.len(), 72); // body and head, 36 vertices each
+    }
+
+    #[test]
+    fn player_list_names() {
+        let mut list = PlayerList::default();
+        let mut b = vec![0b0001_1001u8]; // add, listed, latency
+        write_varint(&mut b, 1);
+        b.extend(7u128.to_be_bytes());
+        crate::proto::wire::write_string(&mut b, "Steve");
+        write_varint(&mut b, 0);
+        b.push(1);
+        write_varint(&mut b, 42);
+        list.read_update(&mut Reader::new(&b)).unwrap();
+        let p = &list.players[&7];
+        assert_eq!((p.name.as_str(), p.listed, p.latency), ("Steve", true, 42));
+        let mut b = Vec::new();
+        write_varint(&mut b, 1);
+        b.extend(7u128.to_be_bytes());
+        list.read_remove(&mut Reader::new(&b)).unwrap();
+        assert!(list.players.is_empty());
     }
 
     #[test]

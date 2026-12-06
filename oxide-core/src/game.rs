@@ -11,7 +11,7 @@ use crate::conn::Writer;
 use crate::inventory::Inventory;
 use crate::proto::packets as p;
 use crate::world::chunk::{LightData, Section, World};
-use crate::world::entity::Entities;
+use crate::world::entity::{Entities, PlayerList};
 use crate::world::interact::{break_ticks, look_vector, raycast, Hit};
 use crate::world::mesh::{build_section, MeshData};
 use crate::world::model::ModelSet;
@@ -61,6 +61,7 @@ pub struct Game {
     /// Time of day (0..24000) and how fast it runs (ticks per tick).
     day_time: Mutex<(f32, f32)>,
     pub entities: Mutex<Entities>,
+    pub players: Mutex<PlayerList>,
     /// Where a block was just placed against, waiting for the server to
     /// confirm it (to play the place sound).
     pending_place: Mutex<Option<((i32, i32, i32), Instant)>>,
@@ -92,11 +93,26 @@ impl Game {
             inventory: Mutex::new(Inventory::default()),
             day_time: Mutex::new((6000.0, 0.0)),
             entities: Mutex::new(Entities::default()),
+            players: Mutex::new(PlayerList::default()),
             pending_place: Mutex::new(None),
             walked: Mutex::new(0.0),
             local: Mutex::new(None),
             attack_cooldown: Mutex::new(0),
         })
+    }
+
+    /// Tells the app who's on the server.
+    pub fn emit_players(&self) {
+        if let Ok(list) = self.players.lock() {
+            let mut players: Vec<crate::PlayerView> = list
+                .players
+                .values()
+                .filter(|p| p.listed && !p.name.is_empty())
+                .map(|p| crate::PlayerView { name: p.display.clone().unwrap_or_else(|| p.name.clone()), ping: p.latency })
+                .collect();
+            players.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            crate::emit(crate::Event::Players { players });
+        }
     }
 
     /// Tells the app what's in the inventory now.

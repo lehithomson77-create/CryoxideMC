@@ -543,6 +543,24 @@ impl Session {
                         }
                     }
                 }
+                play_cb::PLAYER_INFO_UPDATE | play_cb::PLAYER_INFO_REMOVE => {
+                    if let Some(game) = &self.game {
+                        let changed = game
+                            .players
+                            .lock()
+                            .map(|mut l| {
+                                if id == play_cb::PLAYER_INFO_UPDATE {
+                                    l.read_update(&mut r).is_ok()
+                                } else {
+                                    l.read_remove(&mut r).is_ok()
+                                }
+                            })
+                            .unwrap_or(false);
+                        if changed {
+                            game.emit_players();
+                        }
+                    }
+                }
                 play_cb::LIGHT_UPDATE => {
                     if let Some(game) = &self.game {
                         let cx = r.varint()?;

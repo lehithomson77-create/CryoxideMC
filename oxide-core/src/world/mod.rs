@@ -6,6 +6,7 @@ pub mod blocks;
 pub mod chunk;
 pub mod entity;
 pub mod interact;
+pub mod light;
 pub mod mesh;
 pub mod model;
 pub mod player;

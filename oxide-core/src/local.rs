@@ -20,7 +20,7 @@ use crate::proto::registries::ITEMS;
 use crate::proto::wire::Reader;
 use crate::world::block::state_of;
 use crate::world::model::Dir;
-use crate::world::terrain;
+use crate::world::{light, terrain};
 use crate::{emit, Event};
 
 const START_ITEMS: &[&str] = &[
@@ -40,6 +40,8 @@ pub struct LocalWorld {
     held: Mutex<usize>,
     running: AtomicBool,
     dirty: AtomicBool,
+    /// Chunks whose light needs working out again (a block changed).
+    relight: Mutex<HashSet<(i32, i32)>>,
 }
 
 impl LocalWorld {
@@ -66,6 +68,14 @@ impl LocalWorld {
             e.insert((x, y, z), state);
         }
         self.dirty.store(true, Ordering::SeqCst);
+        // Light can change up to 15 blocks away: this chunk and its neighbours.
+        if let Ok(mut r) = self.relight.lock() {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    r.insert(((x >> 4) + dx, (z >> 4) + dz));
+                }
+            }
+        }
     }
 
     fn held_block(&self, game: &Game) -> Option<String> {
@@ -322,6 +332,7 @@ pub fn start(name: String, seed: Option<u64>) {
         held: Mutex::new(0),
         running: AtomicBool::new(true),
         dirty: AtomicBool::new(false),
+        relight: Mutex::new(HashSet::new()),
     });
     let writer = Arc::new(Mutex::new(crate::conn::Writer::local()));
     let game = Game::new(writer, terrain::MIN_Y, terrain::HEIGHT);
@@ -388,6 +399,14 @@ pub fn start(name: String, seed: Option<u64>) {
                 let loaded = world.loaded.lock().map(|l| l.clone()).unwrap_or_default();
                 wanted.into_iter().filter(|c| !loaded.contains(c)).take(4).collect()
             };
+            // Changed blocks first: work their light out again.
+            let relight: Vec<(i32, i32)> = world.relight.lock().map(|mut r| r.drain().collect()).unwrap_or_default();
+            for (cx, cz) in relight {
+                let light = game.world.lock().ok().filter(|w| w.is_loaded(cx * 16, cz * 16)).map(|w| light::compute(&w, cx, cz));
+                if let Some(light) = light {
+                    game.apply_light(cx, cz, light);
+                }
+            }
             for (cx, cz) in &missing {
                 let (sections, light) = terrain::generate(world.seed, *cx, *cz);
                 game.load_chunk(*cx, *cz, sections, Some(light));
@@ -399,6 +418,11 @@ pub fn start(name: String, seed: Option<u64>) {
                     .unwrap_or_default();
                 for ((x, y, z), s) in changes {
                     game.set_block(x, y, z, s);
+                }
+                // Proper light: caves, overhangs, torches the player placed.
+                let light = game.world.lock().ok().map(|w| light::compute(&w, *cx, *cz));
+                if let Some(light) = light {
+                    game.apply_light(*cx, *cz, light);
                 }
                 if let Ok(mut l) = world.loaded.lock() {
                     l.insert((*cx, *cz));

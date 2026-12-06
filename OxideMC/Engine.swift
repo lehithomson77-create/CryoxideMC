@@ -8,6 +8,12 @@ struct ChatLine: Identifiable, Equatable {
     let time = Date()
 }
 
+struct PlayerEntry: Identifiable, Equatable {
+    var id: String { name }
+    let name: String
+    let ping: Int
+}
+
 struct WorldEntry: Identifiable, Equatable {
     var id: String { name }
     let name: String
@@ -47,6 +53,9 @@ final class Engine: ObservableObject {
     @Published var inventoryOpen = false
     /// Saved singleplayer worlds: name and seed.
     @Published var worlds: [WorldEntry] = []
+    /// Who's on the server (from its player list).
+    @Published var players: [PlayerEntry] = []
+    @Published var isSingleplayer = false
     /// Flying (creative): from the server's abilities.
     @Published var flying = false
     @Published var mayFly = false
@@ -136,6 +145,7 @@ final class Engine: ObservableObject {
         let (host, port) = server.hostAndPort
         lines = []
         status = "Connecting…"
+        isSingleplayer = false
         disconnectReason = nil
         codeOfConduct = nil
         inGame = false
@@ -146,6 +156,7 @@ final class Engine: ObservableObject {
         hotbar = Array(repeating: nil, count: 9)
         inventory = InventoryState()
         inventoryOpen = false
+        players = []
         connecting = true
         var cmd: [String: Any] = ["cmd": "connect", "host": host, "port": Int(port)]
         if let name = offlineName { cmd["offline_name"] = name }
@@ -160,6 +171,8 @@ final class Engine: ObservableObject {
     func playSingleplayer(name: String, seed: String?) {
         lines = []
         status = "Creating the world…"
+        isSingleplayer = true
+        players = []
         disconnectReason = nil
         codeOfConduct = nil
         inGame = false
@@ -170,6 +183,7 @@ final class Engine: ObservableObject {
         hotbar = Array(repeating: nil, count: 9)
         inventory = InventoryState()
         inventoryOpen = false
+        players = []
         connecting = true
         var cmd: [String: Any] = ["cmd": "singleplayer", "name": name]
         if let seed, !seed.isEmpty { cmd["seed"] = seed }
@@ -289,6 +303,10 @@ final class Engine: ObservableObject {
             inventory = state
             let bar = (event["hotbar"] as? [Any] ?? []).map { SlotItem($0) }
             if bar.count == 9 { hotbar = bar }
+        case "players":
+            players = (event["players"] as? [[String: Any]] ?? []).map {
+                PlayerEntry(name: $0["name"] as? String ?? "", ping: ($0["ping"] as? NSNumber)?.intValue ?? 0)
+            }
         case "worlds":
             worlds = (event["worlds"] as? [[String: Any]] ?? []).map { WorldEntry(name: $0["name"] as? String ?? "", seed: $0["seed"] as? String ?? "") }
         case "sound":

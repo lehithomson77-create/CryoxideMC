@@ -447,6 +447,8 @@ struct Builder<'z> {
     slots: HashMap<String, u16>,
     json: HashMap<String, Option<Value>>,
     models: HashMap<String, Option<(Arc<Vec<Element>>, Alpha)>>,
+    /// Whole textures read for `region` (entity skins).
+    images: HashMap<String, Option<Arc<Image>>>,
     atlas: AtlasLayout,
 }
 
@@ -477,6 +479,7 @@ impl<'z> Builder<'z> {
             slots: HashMap::new(),
             json: HashMap::new(),
             models: HashMap::new(),
+            images: HashMap::new(),
             atlas: AtlasLayout { columns: ATLAS_COLUMNS, width: ATLAS_COLUMNS * 16, height: 16 },
         };
         // Slot 1: the "missing" checkerboard.
@@ -766,6 +769,209 @@ impl<'z> Builder<'z> {
     }
 }
 
+/// One face of a hand-made box: a texture slot, its uv (0..16 in the slot)
+/// and how far it's turned.
+fn hand_face(slot: u16, uv: [f32; 4], rotation: u16) -> Option<FaceDef> {
+    Some(FaceDef { uv: Some(uv), texture: slot, cull: None, rotation, tint: false })
+}
+
+/// A box from `from` to `to` (0..16) with faces in the game's order
+/// (down, up, north, south, west, east).
+fn hand_box(from: [f32; 3], to: [f32; 3], faces: [Option<FaceDef>; 6]) -> Element {
+    Element { from, to, rotation: None, faces, shade: true }
+}
+
+impl<'z> Builder<'z> {
+    /// A part of a bigger texture (an entity's skin) as its own tile:
+    /// (slot, u extent, v extent) in the tile's 0..16 space. Parts bigger
+    /// than 16 pixels are shrunk to fit.
+    fn region(&mut self, texture: &str, x: u32, y: u32, w: u32, h: u32) -> (u16, f32, f32) {
+        let key = format!("{texture}@{x},{y},{w},{h}");
+        let img_key = format!("img:{texture}");
+        if let Some(&slot) = self.slots.get(&key) {
+            let scale = 16.0 / (w.max(h).max(16)) as f32;
+            return (slot, w as f32 * scale, h as f32 * scale);
+        }
+        let image = match self.images.get(&img_key) {
+            Some(i) => i.clone(),
+            None => {
+                let i = self
+                    .zip
+                    .read(&format!("assets/minecraft/textures/{texture}.png"))
+                    .and_then(|d| decode_png(&d).ok())
+                    .map(Arc::new);
+                self.images.insert(img_key, i.clone());
+                i
+            }
+        };
+        let Some(img) = image else { return (1, 16.0, 16.0) };
+        // Entity skins are 64 wide, or a multiple for high-res packs.
+        let k = (img.width / 64).max(1);
+        let big = w.max(h).max(16) as f32;
+        let mut tile = [0u8; 1024];
+        let mut clear = 0;
+        for ty in 0..16u32 {
+            for tx in 0..16u32 {
+                let (fx, fy) = (tx as f32 * big / 16.0, ty as f32 * big / 16.0);
+                if fx >= w as f32 || fy >= h as f32 {
+                    continue;
+                }
+                let sx = (x + fx as u32) * k;
+                let sy = (y + fy as u32) * k;
+                if sx >= img.width || sy >= img.height {
+                    continue;
+                }
+                let si = ((sy * img.width + sx) * 4) as usize;
+                let di = ((ty * 16 + tx) * 4) as usize;
+                tile[di..di + 4].copy_from_slice(&img.rgba[si..si + 4]);
+                if tile[di + 3] < 128 {
+                    clear += 1;
+                }
+            }
+        }
+        if self.tiles.len() >= u16::MAX as usize {
+            return (1, 16.0, 16.0);
+        }
+        self.tiles.push(tile);
+        self.tile_alpha.push(if clear > 0 { Alpha::Cutout } else { Alpha::Opaque });
+        let slot = (self.tiles.len() - 1) as u16;
+        self.slots.insert(key, slot);
+        let scale = 16.0 / big;
+        (slot, w as f32 * scale, h as f32 * scale)
+    }
+
+    /// A face showing part of an entity texture.
+    fn skin(&mut self, texture: &str, x: u32, y: u32, w: u32, h: u32, rotation: u16) -> Option<FaceDef> {
+        let (slot, u, v) = self.region(texture, x, y, w, h);
+        hand_face(slot, [0.0, 0.0, u, v], rotation)
+    }
+
+    /// Models for blocks the game draws as entities (chests, beds, signs,
+    /// shulker boxes): boxes with their entity textures. Front facing north
+    /// before turning.
+    fn special(&mut self, name: &str, props: &[(&str, &str)]) -> Option<(Vec<Element>, u16)> {
+        let prop = |k: &str| props.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        let turn = |f: Option<&str>| match f {
+            Some("east") => 90,
+            Some("south") => 180,
+            Some("west") => 270,
+            _ => 0,
+        };
+        if name == "chest" || name == "trapped_chest" || name == "ender_chest" || name.ends_with("copper_chest") {
+            let tex = match name {
+                "trapped_chest" => "entity/chest/trapped".to_string(),
+                "ender_chest" => "entity/chest/ender".to_string(),
+                "chest" => "entity/chest/normal".to_string(),
+                n => {
+                    let t = format!("entity/chest/{}", n.trim_end_matches("_chest").replace("waxed_", ""));
+                    if self.zip.has(&format!("assets/minecraft/textures/{t}.png")) { t } else { "entity/chest/normal".into() }
+                }
+            };
+            // Joined chests reach over to the other half.
+            let (x1, x2) = match prop("type") {
+                Some("left") => (1.0, 16.0),
+                Some("right") => (0.0, 15.0),
+                _ => (1.0, 15.0),
+            };
+            let t = tex.as_str();
+            let body = hand_box([x1, 0.0, 1.0], [x2, 10.0, 15.0], [
+                self.skin(t, 28, 19, 14, 14, 0),
+                self.skin(t, 14, 19, 14, 14, 0),
+                self.skin(t, 14, 33, 14, 10, 0),
+                self.skin(t, 42, 33, 14, 10, 0),
+                self.skin(t, 0, 33, 14, 10, 0),
+                self.skin(t, 28, 33, 14, 10, 0),
+            ]);
+            let lid = hand_box([x1, 9.0, 1.0], [x2, 14.0, 15.0], [
+                self.skin(t, 28, 0, 14, 14, 0),
+                self.skin(t, 14, 0, 14, 14, 0),
+                self.skin(t, 14, 14, 14, 5, 0),
+                self.skin(t, 42, 14, 14, 5, 0),
+                self.skin(t, 0, 14, 14, 5, 0),
+                self.skin(t, 28, 14, 14, 5, 0),
+            ]);
+            let mut parts = vec![body, lid];
+            // The latch: in the middle, or half on each side of a join.
+            let (lx1, lx2) = match prop("type") {
+                Some("left") => (15.0, 16.0),
+                Some("right") => (0.0, 1.0),
+                _ => (7.0, 9.0),
+            };
+            let latch = self.skin(t, 1, 1, 2, 4, 0);
+            parts.push(hand_box([lx1, 7.0, 0.0], [lx2, 11.0, 1.0], std::array::from_fn(|_| latch.clone())));
+            return Some((parts, turn(prop("facing"))));
+        }
+        if let Some(colour) = name.strip_suffix("_bed") {
+            let t = format!("entity/bed/{colour}");
+            let t = t.as_str();
+            let head = prop("part") == Some("head");
+            let v0 = if head { 0 } else { 22 };
+            // The mattress lies flat; its 16×16 face is on top.
+            let mattress = hand_box([0.0, 3.0, 0.0], [16.0, 9.0, 16.0], [
+                self.skin(t, 28, v0 + 6, 16, 16, 0),
+                self.skin(t, 6, v0 + 6, 16, 16, 0),
+                if head { self.skin(t, 6, v0, 16, 6, 0) } else { None },
+                if head { None } else { self.skin(t, 22, v0, 16, 6, 180) },
+                self.skin(t, 0, v0 + 6, 6, 16, 90),
+                self.skin(t, 22, v0 + 6, 6, 16, 270),
+            ]);
+            let mut parts = vec![mattress];
+            let leg = self.skin(t, 50, 3, 3, 3, 0);
+            let z = if head { 0.0 } else { 13.0 };
+            for x in [0.0, 13.0] {
+                parts.push(hand_box([x, 0.0, z], [x + 3.0, 3.0, z + 3.0], [None, None, leg.clone(), leg.clone(), leg.clone(), leg.clone()]));
+            }
+            return Some((parts, turn(prop("facing"))));
+        }
+        if name.ends_with("shulker_box") {
+            let colour = name.trim_end_matches("shulker_box").trim_end_matches('_');
+            let t = if colour.is_empty() { "entity/shulker/shulker".to_string() } else { format!("entity/shulker/shulker_{colour}") };
+            let t = t.as_str();
+            let side_lid = self.skin(t, 0, 16, 16, 12, 0);
+            let side_base = self.skin(t, 0, 48, 16, 4, 0);
+            let lid = hand_box([0.0, 4.0, 0.0], [16.0, 16.0, 16.0], [
+                None,
+                self.skin(t, 16, 0, 16, 16, 0),
+                side_lid.clone(),
+                side_lid.clone(),
+                side_lid.clone(),
+                side_lid,
+            ]);
+            let base = hand_box([0.0, 0.0, 0.0], [16.0, 4.0, 16.0], [
+                self.skin(t, 32, 28, 16, 16, 0),
+                None,
+                side_base.clone(),
+                side_base.clone(),
+                side_base.clone(),
+                side_base,
+            ]);
+            return Some((vec![lid, base], 0));
+        }
+        let wood = name.strip_suffix("_wall_sign").or_else(|| name.strip_suffix("_sign")).filter(|_| !name.contains("hanging"));
+        if let Some(wood) = wood {
+            let t = format!("entity/signs/{wood}");
+            let t = t.as_str();
+            let front = self.skin(t, 2, 2, 24, 12, 0);
+            let back = self.skin(t, 28, 2, 24, 12, 0);
+            let edge = self.skin(t, 0, 2, 2, 12, 0);
+            let top = self.skin(t, 2, 0, 24, 2, 0);
+            if name.ends_with("_wall_sign") {
+                // On the wall behind it, facing out.
+                let board = hand_box([0.0, 4.5, 14.5], [16.0, 12.5, 16.0], [top.clone(), top, back, front, edge.clone(), edge]);
+                return Some((vec![board], (turn(prop("facing")) + 180) % 360));
+            }
+            let stick_side = self.skin(t, 0, 16, 2, 14, 0);
+            let stick = hand_box([7.25, 0.0, 7.25], [8.75, 9.5, 8.75], [None, None, stick_side.clone(), stick_side.clone(), stick_side.clone(), stick_side]);
+            let board = hand_box([0.0, 9.0, 7.25], [16.0, 17.0, 8.75], [top.clone(), top, back, front, edge.clone(), edge]);
+            // 16 directions: the nearest quarter turn.
+            let r = prop("rotation").and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+            let y = (((r + 2) / 4) % 4) * 90;
+            return Some((vec![stick, board], (y + 180) % 360));
+        }
+        None
+    }
+}
+
 /// Every item's icon, in item-id order, in a grid of 32×32 tiles.
 pub struct ItemAtlas {
     pub width: u32,
@@ -846,6 +1052,13 @@ pub fn build(zip: &Zip) -> Result<(ModelSet, Atlas, ItemAtlas), String> {
                             }
                         }
                     }
+                }
+            }
+            if list.is_empty() {
+                if let Some((elements, y)) = b.special(block.name, &props) {
+                    key = format!("special:{}:{}", block.name, state);
+                    alpha = Alpha::Cutout;
+                    list.push(Placed { elements: Arc::new(elements), x: 0, y });
                 }
             }
             placed_per_state.push((list, alpha, key));
@@ -992,6 +1205,13 @@ mod tests {
             r
         };
         let stone_png = png(16, 16, 6, &vec![tile_row(120); 16]);
+        let chest_png = {
+            let mut row = vec![0u8];
+            for _ in 0..64 {
+                row.extend([150, 100, 50, 255]);
+            }
+            png(64, 64, 6, &vec![row; 64])
+        };
         let cube_all = br##"{"parent":"block/cube","textures":{"particle":"#all","down":"#all","up":"#all","north":"#all","east":"#all","south":"#all","west":"#all"}}"##;
         let cube = br##"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
             "down":{"texture":"#down","cullface":"down"},"up":{"texture":"#up","cullface":"up"},
@@ -1003,6 +1223,7 @@ mod tests {
             ("assets/minecraft/models/block/cube_all.json", cube_all),
             ("assets/minecraft/models/block/cube.json", cube),
             ("assets/minecraft/textures/block/stone.png", &stone_png),
+            ("assets/minecraft/textures/entity/chest/normal.png", &chest_png),
             ("data/ignored.txt", b"x"),
         ]);
         let z = Zip::parse(&jar).unwrap();
@@ -1016,6 +1237,10 @@ mod tests {
         let i = (2 * 16) * 4;
         assert_eq!(&atlas.pixels[i..i + 4], &[120, 120, 120, 255]);
         assert_eq!(atlas.width, 1024);
+        // Chests are drawn by hand: body, lid and latch.
+        let chest = crate::world::block::state_of("chest", &[]).unwrap();
+        assert_eq!(set.quads(chest).len(), 18);
+        assert!(!set.is_full_opaque(chest));
     }
 
     #[test]

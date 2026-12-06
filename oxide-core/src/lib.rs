@@ -54,12 +54,20 @@ pub enum Event {
     CloseScreen {},
     /// Play a sound file (WAV) at a volume (0..1) and pitch (rate).
     Sound { path: String, volume: f32, pitch: f32 },
+    /// The server's player list: names and pings.
+    Players { players: Vec<PlayerView> },
     /// Saved singleplayer worlds.
     Worlds { worlds: Vec<WorldInfo> },
     /// Flying allowed / on (creative and spectator).
     Abilities { flying: bool, may_fly: bool },
     /// The game's textures: "downloading", "loading", "ready" or "error".
     Assets { state: String, progress: f32, message: String },
+}
+
+#[derive(Serialize, Debug)]
+pub struct PlayerView {
+    pub name: String,
+    pub ping: i32,
 }
 
 #[derive(Serialize, Debug)]
@@ -468,6 +476,47 @@ pub unsafe extern "C" fn oxide_camera(aspect: f32, matrix: *mut f32, eye: *mut f
     let e = p.eye_position(partial);
     std::ptr::copy_nonoverlapping(e.as_ptr(), eye, 3);
     1
+}
+
+/// Name tags for the players in view: a JSON list of {x, y, name} with x and
+/// y across the screen (0..1, y down). Free it with `oxide_free`; NULL when
+/// there are none.
+#[no_mangle]
+pub extern "C" fn oxide_name_tags(aspect: f32) -> *mut c_char {
+    let Some(g) = current_game() else { return std::ptr::null_mut() };
+    let partial = g.partial_tick();
+    let Some((eye, m)) = g.player.lock().ok().filter(|p| p.placed).map(|p| {
+        (p.eye_position(partial), world::player::view_projection(p.yaw, p.pitch, settings().fov, aspect.max(0.1), 0.05, 512.0))
+    }) else {
+        return std::ptr::null_mut();
+    };
+    let (Ok(es), Ok(list)) = (g.entities.lock(), g.players.lock()) else { return std::ptr::null_mut() };
+    let mut tags = Vec::new();
+    for e in es.list.values() {
+        if e.name() != "player" {
+            continue;
+        }
+        let Some(name) = list.players.get(&e.uuid).map(|p| p.display.clone().unwrap_or_else(|| p.name.clone())) else { continue };
+        let p = e.shown(partial);
+        let (x, y, z) = ((p[0] - eye[0]) as f32, (p[1] + 2.1 - eye[1]) as f32, (p[2] - eye[2]) as f32);
+        if x * x + y * y + z * z > 64.0 * 64.0 {
+            continue;
+        }
+        let w = m[3] * x + m[7] * y + m[11] * z + m[15];
+        if w <= 0.05 {
+            continue;
+        }
+        let cx = (m[0] * x + m[4] * y + m[8] * z + m[12]) / w;
+        let cy = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w;
+        if cx.abs() > 1.2 || cy.abs() > 1.2 {
+            continue;
+        }
+        tags.push(serde_json::json!({"x": (cx + 1.0) / 2.0, "y": (1.0 - cy) / 2.0, "name": name}));
+    }
+    if tags.is_empty() {
+        return std::ptr::null_mut();
+    }
+    CString::new(serde_json::Value::Array(tags).to_string()).map(|c| c.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
 /// Movement from the touch controls. `forward` and `strafe` are -1..1

@@ -30,7 +30,7 @@ WANT = {
                               "remove_entities", "move_entity_pos", "move_entity_pos_rot", "move_entity_rot",
                               "entity_position_sync", "teleport_entity", "rotate_head", "set_entity_motion",
                               "player_abilities", "player_info_update", "set_time", "sound", "sound_entity",
-                              "set_equipment", "animate"],
+                              "set_equipment", "animate", "player_info_remove"],
 }
 MODS = {"login": "login", "configuration": "config", "game": "play"}
 

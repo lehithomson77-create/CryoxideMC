@@ -50,6 +50,9 @@ void oxide_action(int32_t kind);
 /// Box meshes for mobs, players and items: plain triangles of 24-byte
 /// vertices, relative to the eye. Returns the vertex count.
 uint32_t oxide_entity_mesh(const uint8_t **vertices);
+/// Name tags of players in view: JSON [{x, y, name}] with x, y in 0..1
+/// across the screen (y down), or NULL. Free with oxide_free.
+char *oxide_name_tags(float aspect);
 /// How bright the sky is now (about 0.2 at night to 1 at noon).
 float oxide_daylight(void);
 /// Progress of the block being broken, 0..1, or -1 when not breaking.
