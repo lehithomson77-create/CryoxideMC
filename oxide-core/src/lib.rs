@@ -50,6 +50,8 @@ pub enum Event {
     OpenScreen {},
     /// The server closed it.
     CloseScreen {},
+    /// Flying allowed / on (creative and spectator).
+    Abilities { flying: bool, may_fly: bool },
     /// The game's textures: "downloading", "loading", "ready" or "error".
     Assets { state: String, progress: f32, message: String },
 }
@@ -521,9 +523,16 @@ pub extern "C" fn oxide_action(kind: i32) {
             1 => g.hold_break(true),
             2 => g.hold_break(false),
             3 => g.use_on_target(),
+            5 => g.toggle_fly(),
             _ => {}
         }
     }
+}
+
+/// How bright the sky is now (about 0.2 at night to 1 at noon).
+#[no_mangle]
+pub extern "C" fn oxide_daylight() -> f32 {
+    current_game().map(|g| g.daylight()).unwrap_or(1.0)
 }
 
 /// How far the block being broken is (0..1), or -1 when not breaking.

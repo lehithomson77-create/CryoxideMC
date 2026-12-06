@@ -48,6 +48,16 @@ pub struct Player {
     pub prev: (f64, f64, f64),
     /// Set once the server has placed us.
     pub placed: bool,
+    /// Creative flight: allowed, and on now.
+    pub may_fly: bool,
+    pub flying: bool,
+    /// The server's flying speed (0.05 normally).
+    pub fly_speed: f32,
+    /// Spectators fly through blocks.
+    pub no_clip: bool,
+    /// Feet or head in water / lava this tick.
+    pub in_water: bool,
+    pub in_lava: bool,
 }
 
 impl Default for Player {
@@ -67,6 +77,12 @@ impl Default for Player {
             sprinting: false,
             prev: (0.0, 0.0, 0.0),
             placed: false,
+            may_fly: false,
+            flying: false,
+            fly_speed: 0.05,
+            no_clip: false,
+            in_water: false,
+            in_lava: false,
         }
     }
 }
@@ -195,6 +211,14 @@ impl Player {
     }
 
     fn move_with_collisions(&mut self, world: &World, d: [f64; 3]) {
+        if self.no_clip {
+            self.x += d[0];
+            self.y += d[1];
+            self.z += d[2];
+            self.on_ground = false;
+            self.horizontal_collision = false;
+            return;
+        }
         let mut moved = self.collide(world, d);
         let blocked_x = (moved[0] - d[0]).abs() > 1e-7;
         let blocked_z = (moved[2] - d[2]).abs() > 1e-7;
@@ -252,8 +276,15 @@ impl Player {
             self.vz = 0.0;
             return;
         }
-        self.sneaking = input.sneak;
+        self.sneaking = input.sneak && !self.flying;
         self.sprinting = input.sprint && input.forward > 0.5 && !self.sneaking;
+
+        // What we're standing in.
+        let fluid_at = |y: f64| world.block(self.x.floor() as i32, y.floor() as i32, self.z.floor() as i32).map(shape);
+        let feet = fluid_at(self.y + 0.1);
+        let head = fluid_at(self.y + self.eye());
+        self.in_water = feet == Some(super::block::Shape::Water) || head == Some(super::block::Shape::Water);
+        self.in_lava = feet == Some(super::block::Shape::Lava) || head == Some(super::block::Shape::Lava);
 
         let mut f = input.forward as f64;
         let mut s = input.strafe as f64;
@@ -261,6 +292,54 @@ impl Player {
             f *= 0.3;
             s *= 0.3;
         }
+
+        if self.flying {
+            // Creative flight: no gravity, jump to rise, sneak to sink.
+            let fly = self.fly_speed as f64;
+            let speed = if self.sprinting || input.sprint { fly * 2.0 } else { fly };
+            self.accelerate(f, s, speed);
+            if input.jump {
+                self.vy += fly * 3.0;
+            }
+            if input.sneak {
+                self.vy -= fly * 3.0;
+            }
+            let d = [self.vx, self.vy, self.vz];
+            self.move_with_collisions(world, d);
+            self.vy *= 0.6;
+            self.vx *= 0.91;
+            self.vz *= 0.91;
+            // Landing ends flight (spectators keep flying).
+            if self.on_ground && !self.no_clip {
+                self.flying = false;
+            }
+            return;
+        }
+
+        if self.in_water || self.in_lava {
+            // Swimming: slow, little gravity, jump to swim up.
+            let lava = self.in_lava && !self.in_water;
+            self.accelerate(f, s, 0.02);
+            if input.jump {
+                self.vy += 0.04;
+            }
+            let d = [self.vx, self.vy, self.vz];
+            let start_y = self.y;
+            self.move_with_collisions(world, d);
+            let drag = if lava { 0.5 } else { 0.8 };
+            self.vx *= drag;
+            self.vz *= drag;
+            self.vy = self.vy * drag - 0.02;
+            // Climbing out onto a bank.
+            if self.horizontal_collision && self.y - start_y < 0.6 {
+                let probe = self.collide(world, [self.vx, self.vy + 0.6 - (self.y - start_y), self.vz]);
+                if (probe[1] - (self.vy + 0.6 - (self.y - start_y))).abs() < 1e-7 {
+                    self.vy = 0.3;
+                }
+            }
+            return;
+        }
+
         if input.jump && self.on_ground {
             self.vy = JUMP;
             if self.sprinting {
@@ -277,6 +356,17 @@ impl Player {
         if self.sprinting {
             speed *= 1.3;
         }
+        self.accelerate(f, s, speed);
+        let d = [self.vx, self.vy, self.vz];
+        self.move_with_collisions(world, d);
+        let friction = if self.on_ground { BLOCK_FRICTION * 0.91 } else { 0.91 };
+        self.vy = (self.vy - GRAVITY) * DRAG;
+        self.vx *= friction;
+        self.vz *= friction;
+    }
+
+    /// Pushes along the ground by the stick's direction.
+    fn accelerate(&mut self, f: f64, s: f64, speed: f64) {
         let len = (f * f + s * s).sqrt();
         if len > 1e-4 {
             let scale = speed / len.max(1.0);
@@ -287,12 +377,6 @@ impl Player {
             self.vx += -sin * fx - cos * fz;
             self.vz += cos * fx - sin * fz;
         }
-        let d = [self.vx, self.vy, self.vz];
-        self.move_with_collisions(world, d);
-        let friction = if self.on_ground { BLOCK_FRICTION * 0.91 } else { 0.91 };
-        self.vy = (self.vy - GRAVITY) * DRAG;
-        self.vx *= friction;
-        self.vz *= friction;
     }
 
     /// The eye position, between the last tick and this one.
@@ -360,6 +444,61 @@ fn mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
 }
 
 #[cfg(test)]
+mod swim_fly_tests {
+    use super::*;
+    use crate::world::chunk::{Chunk, World};
+
+    fn flat(fill: u16) -> World {
+        let mut w = World::new(0, 32);
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.chunks.insert((cx, cz), Chunk { sections: vec![None, None], ..Default::default() });
+            }
+        }
+        for x in -8..8 {
+            for z in -8..8 {
+                w.set_block(x, 3, z, 1);
+                for y in 4..10 {
+                    w.set_block(x, y, z, fill);
+                }
+            }
+        }
+        w
+    }
+
+    #[test]
+    fn sinks_slowly_in_water_and_swims_up() {
+        let water = crate::world::blocks::BLOCKS.iter().find(|b| b.name == "water").unwrap().first as u16;
+        let w = flat(water);
+        let mut p = Player { x: 0.5, y: 8.0, z: 0.5, placed: true, ..Default::default() };
+        for _ in 0..10 {
+            p.tick(&w, Input::default());
+        }
+        assert!(p.in_water);
+        assert!(p.y > 6.5, "sank too fast: {}", p.y);
+        let y = p.y;
+        for _ in 0..10 {
+            p.tick(&w, Input { jump: true, ..Default::default() });
+        }
+        assert!(p.y > y);
+    }
+
+    #[test]
+    fn flies_up_and_lands() {
+        let w = flat(0);
+        let mut p = Player { x: 0.5, y: 4.0, z: 0.5, placed: true, flying: true, may_fly: true, ..Default::default() };
+        for _ in 0..10 {
+            p.tick(&w, Input { jump: true, ..Default::default() });
+        }
+        assert!(p.y > 5.0 && p.flying);
+        for _ in 0..40 {
+            p.tick(&w, Input { sneak: true, ..Default::default() });
+        }
+        assert!(!p.flying && (p.y - 4.0).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::world::chunk::Chunk;
@@ -368,7 +507,7 @@ mod tests {
         let mut w = World::new(0, 32);
         for cx in -2..=2 {
             for cz in -2..=2 {
-                w.chunks.insert((cx, cz), Chunk { sections: vec![None, None] });
+                w.chunks.insert((cx, cz), Chunk { sections: vec![None, None], ..Default::default() });
             }
         }
         for x in -32..32 {

@@ -153,7 +153,7 @@ mod tests {
         let mut w = World::new(0, 32);
         for cx in -1..=1 {
             for cz in -1..=1 {
-                w.chunks.insert((cx, cz), Chunk { sections: vec![None, None] });
+                w.chunks.insert((cx, cz), Chunk { sections: vec![None, None], ..Default::default() });
             }
         }
         w

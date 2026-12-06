@@ -145,6 +145,7 @@ struct DPad: View {
 
 struct JumpButton: View {
     @ObservedObject var controls: TouchControls
+    @State private var lastTap = Date.distantPast
     var body: some View {
         Image(systemName: "chevron.up")
             .font(.system(size: 26, weight: .heavy))
@@ -157,6 +158,10 @@ struct JumpButton: View {
                         if !controls.jump {
                             controls.jump = true
                             controls.push()
+                            // Double-tap jump: start or stop flying (creative).
+                            let now = Date()
+                            if now.timeIntervalSince(lastTap) < 0.3 { oxide_action(5) }
+                            lastTap = now
                         }
                     }
                     .onEnded { _ in

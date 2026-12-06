@@ -2,17 +2,19 @@
 using namespace metal;
 
 // Must match oxide-core's world::mesh::Vertex: 12 bytes of position, 4 of
-// atlas texture coordinates (0..65535 across the atlas), 4 of colour.
+// atlas texture coordinates (0..65535 across the atlas), 4 of colour, 4 of
+// light levels.
 struct ChunkVertex {
     packed_float3 pos;
     ushort2 uv;
     uchar4 color;
+    uchar4 light; // sky, block (0..15)
 };
 
 struct Uniforms {
     float4x4 viewProj;
     float4 fogColor;
-    float4 fog; // x: fog start, y: fog end (blocks)
+    float4 fog; // x: fog start, y: fog end (blocks), z: daylight (0.2..1)
 };
 
 struct VOut {
@@ -30,7 +32,13 @@ vertex VOut chunk_vertex(uint vid [[vertex_id]],
     float3 rel = float3(v.pos) + offset.xyz;
     VOut o;
     o.position = u.viewProj * float4(rel, 1.0);
-    o.color = float4(v.color) / 255.0;
+    // Minecraft's light curve: level / (4 - 3·level), never quite black.
+    float sky = float(v.light.x) / 15.0 * u.fog.z;
+    float blk = float(v.light.y) / 15.0;
+    float l = max(sky, blk);
+    float b = 0.05 + 0.95 * (l / (4.0 - 3.0 * l));
+    float3 warm = blk > sky ? float3(1.0, 0.93, 0.82) : float3(1.0);
+    o.color = float4(float3(v.color.rgb) / 255.0 * b * warm, float(v.color.a) / 255.0);
     o.uv = float2(v.uv) / 65535.0;
     o.dist = length(rel.xz);
     return o;

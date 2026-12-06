@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::conn::Writer;
 use crate::inventory::Inventory;
 use crate::proto::packets as p;
-use crate::world::chunk::{Section, World};
+use crate::world::chunk::{LightData, Section, World};
 use crate::world::interact::{break_ticks, look_vector, raycast, Hit};
 use crate::world::mesh::{build_section, MeshData};
 use crate::world::model::ModelSet;
@@ -55,6 +55,8 @@ pub struct Game {
     break_cooldown: Mutex<u32>,
     models: Mutex<Option<Arc<ModelSet>>>,
     pub inventory: Mutex<Inventory>,
+    /// Time of day (0..24000) and how fast it runs (ticks per tick).
+    day_time: Mutex<(f32, f32)>,
 }
 
 impl Game {
@@ -75,6 +77,7 @@ impl Game {
             break_cooldown: Mutex::new(0),
             models: Mutex::new(crate::assets::current_models()),
             inventory: Mutex::new(Inventory::default()),
+            day_time: Mutex::new((6000.0, 0.0)),
         })
     }
 
@@ -127,6 +130,17 @@ impl Game {
         if let Ok(mut m) = self.mode.lock() {
             *m = mode;
         }
+        if let Ok(mut pl) = self.player.lock() {
+            pl.no_clip = mode == 3;
+            if mode == 3 {
+                pl.flying = true;
+                pl.may_fly = true;
+            } else if mode != 1 {
+                pl.flying = false;
+                pl.may_fly = false;
+            }
+        }
+        self.emit_abilities();
     }
 
     pub fn mode(&self) -> u8 {
@@ -320,14 +334,82 @@ impl Game {
         }
     }
 
-    pub fn load_chunk(&self, cx: i32, cz: i32, sections: Vec<Option<Section>>) {
+    pub fn load_chunk(&self, cx: i32, cz: i32, sections: Vec<Option<Section>>, light: Option<LightData>) {
         let count;
         {
             let Ok(mut w) = self.world.lock() else { return };
             count = w.section_count();
-            w.chunks.insert((cx, cz), crate::world::chunk::Chunk { sections });
+            w.chunks.insert((cx, cz), crate::world::chunk::Chunk { sections, ..Default::default() });
+            if let Some(light) = light {
+                w.apply_light(cx, cz, light);
+            }
         }
         self.mark_chunk_and_neighbours(cx, cz, count);
+    }
+
+    /// New light for a chunk (`light_update`): redraw it and its edges.
+    pub fn apply_light(&self, cx: i32, cz: i32, light: LightData) {
+        let count = {
+            let Ok(mut w) = self.world.lock() else { return };
+            if !w.apply_light(cx, cz, light) {
+                return;
+            }
+            w.section_count()
+        };
+        self.mark_chunk_and_neighbours(cx, cz, count);
+    }
+
+    /// The time of day (0..24000, 6000 is noon).
+    pub fn set_day_time(&self, t: i64, rate: f32) {
+        if let Ok(mut d) = self.day_time.lock() {
+            *d = (t.rem_euclid(24000) as f32, rate);
+        }
+    }
+
+    /// How bright the sky is now: 1 at noon, about 0.2 at midnight.
+    pub fn daylight(&self) -> f32 {
+        let t = self.day_time.lock().map(|d| d.0).unwrap_or(6000.0);
+        // The sun's angle: 0 at noon.
+        let angle = (t / 24000.0 - 0.25) * std::f32::consts::TAU;
+        (angle.cos() * 2.0 + 0.5).clamp(0.2, 1.0)
+    }
+
+    /// The server's abilities packet: flying allowed, flying now, speed.
+    pub fn set_abilities(&self, flags: u8, fly_speed: f32) {
+        let mode = self.mode();
+        if let Ok(mut pl) = self.player.lock() {
+            pl.flying = flags & 0x02 != 0 || mode == 3;
+            pl.may_fly = flags & 0x04 != 0 || mode == 3;
+            pl.fly_speed = if fly_speed > 0.0 { fly_speed } else { 0.05 };
+            pl.no_clip = mode == 3;
+        }
+        self.emit_abilities();
+    }
+
+    fn emit_abilities(&self) {
+        if let Ok(pl) = self.player.lock() {
+            crate::emit(crate::Event::Abilities { flying: pl.flying, may_fly: pl.may_fly });
+        }
+    }
+
+    /// Double-tap jump or the fly button.
+    pub fn toggle_fly(&self) {
+        let flying = {
+            let Ok(mut pl) = self.player.lock() else { return };
+            if !pl.may_fly || pl.no_clip {
+                return;
+            }
+            pl.flying = !pl.flying;
+            pl.flying
+        };
+        self.send_abilities(flying);
+        self.emit_abilities();
+    }
+
+    fn send_abilities(&self, flying: bool) {
+        let mut b = crate::proto::wire::packet(crate::proto::ids::play_sb::PLAYER_ABILITIES);
+        b.push(if flying { 0x02 } else { 0 });
+        self.send(&b);
     }
 
     pub fn unload_chunk(&self, cx: i32, cz: i32) {
@@ -435,9 +517,12 @@ impl Game {
         while self.running.load(Ordering::SeqCst) {
             next += Duration::from_millis(50);
             let input = self.input.lock().map(|i| *i).unwrap_or_default();
+            let mut landed = false;
             let state = {
                 let (Ok(world), Ok(mut pl)) = (self.world.lock(), self.player.lock()) else { break };
+                let was_flying = pl.flying;
                 pl.tick(&world, input);
+                landed = was_flying && !pl.flying;
                 pl.placed.then(|| (pl.x, pl.y, pl.z, pl.yaw, pl.pitch, pl.on_ground, pl.horizontal_collision, pl.sprinting))
             };
             if let Ok(mut t) = self.last_tick.lock() {
@@ -445,6 +530,13 @@ impl Game {
             }
             if let Some(s) = &state {
                 self.tick_breaking(s.5);
+            }
+            if let Ok(mut d) = self.day_time.lock() {
+                d.0 = (d.0 + d.1).rem_euclid(24000.0);
+            }
+            if landed {
+                self.send_abilities(false);
+                self.emit_abilities();
             }
             if let Some((x, y, z, yaw, pitch, ground, wall, sprinting)) = state {
                 let bits = [

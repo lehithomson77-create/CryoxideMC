@@ -458,8 +458,8 @@ impl Session {
                 play_cb::LEVEL_CHUNK_WITH_LIGHT => {
                     if let Some(game) = &self.game {
                         let count = game.world.lock().map(|w| w.section_count()).unwrap_or(24);
-                        let (cx, cz, sections) = crate::world::chunk::read_chunk_packet(&mut r, count)?;
-                        game.load_chunk(cx, cz, sections);
+                        let (cx, cz, sections, light) = crate::world::chunk::read_chunk_packet(&mut r, count)?;
+                        game.load_chunk(cx, cz, sections, light);
                     }
                 }
                 play_cb::FORGET_LEVEL_CHUNK => {
@@ -514,6 +514,38 @@ impl Session {
                     // How many chunks a tick we can take: plenty, meshing
                     // runs on its own thread.
                     self.send(&p::chunk_batch_received(25.0))?;
+                }
+                play_cb::LIGHT_UPDATE => {
+                    if let Some(game) = &self.game {
+                        let cx = r.varint()?;
+                        let cz = r.varint()?;
+                        let n = game.world.lock().map(|w| w.light_section_count()).unwrap_or(26);
+                        if let Ok(light) = crate::world::chunk::read_light(&mut r, n) {
+                            game.apply_light(cx, cz, light);
+                        }
+                    }
+                }
+                play_cb::SET_TIME => {
+                    // The game time, then the world's clocks: the first is
+                    // the day (ticks so far, part tick, ticks per tick).
+                    let _game_time = r.i64()?;
+                    let clocks = r.varint()?;
+                    if clocks > 0 {
+                        let _clock = r.varint()?;
+                        let total = r.varlong()?;
+                        let _partial = r.f32()?;
+                        let rate = r.f32()?;
+                        if let Some(game) = &self.game {
+                            game.set_day_time(total, rate);
+                        }
+                    }
+                }
+                play_cb::PLAYER_ABILITIES => {
+                    let flags = r.u8()?;
+                    let speed = r.f32()?;
+                    if let Some(game) = &self.game {
+                        game.set_abilities(flags, speed);
+                    }
                 }
                 play_cb::CONTAINER_SET_CONTENT
                 | play_cb::CONTAINER_SET_SLOT

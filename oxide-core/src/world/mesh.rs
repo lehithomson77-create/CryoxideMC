@@ -6,14 +6,16 @@ use super::chunk::{section_index, World};
 use super::model::ModelSet;
 
 /// One vertex: position inside the section (0..16), atlas texture
-/// coordinates (0..65535 across the atlas) and RGBA colour (multiplied
-/// with the texture).
+/// coordinates (0..65535 across the atlas), RGBA colour (multiplied with
+/// the texture) and light levels.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
     pub pos: [f32; 3],
     pub uv: [u16; 2],
     pub color: [u8; 4],
+    /// Sky light, block light (0..15), then two spare bytes.
+    pub light: [u8; 4],
 }
 
 /// A point inside atlas slot 0, which is always plain white: flat colours.
@@ -35,6 +37,12 @@ pub fn tint_colour(state: u16) -> [u8; 3] {
         "vine" => [72, 181, 24],
         _ => [255, 255, 255],
     }
+}
+
+/// Light where a face looks out (the block in front of it).
+fn light_at(world: &World, x: i32, y: i32, z: i32) -> [u8; 4] {
+    let (sky, block) = world.light(x, y, z);
+    [sky, block, 0, 0]
 }
 
 fn atlas_uv(uv: [f32; 2]) -> [u16; 2] {
@@ -203,6 +211,7 @@ fn build_textured(world: &World, cx: i32, sy: usize, cz: i32, models: &ModelSet)
                             continue;
                         }
                         let color = scale(tint, face.shade(), alpha);
+                        let light = light_at(world, base_x + x + dx, base_y + y + dy, base_z + z + dz);
                         let start = mesh.vertices.len() as u32;
                         let corners = face.corners(0.0, y1);
                         let uvs = [[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]];
@@ -211,6 +220,7 @@ fn build_textured(world: &World, cx: i32, sy: usize, cz: i32, models: &ModelSet)
                                 pos: [x as f32 + c[0], y as f32 + c[1], z as f32 + c[2]],
                                 uv: atlas_uv(models.atlas.uv(slot, uvs[i][0], uvs[i][1])),
                                 color,
+                                light,
                             });
                         }
                         let quad = [start, start + 1, start + 2, start, start + 2, start + 3];
@@ -229,6 +239,7 @@ fn build_textured(world: &World, cx: i32, sy: usize, cz: i32, models: &ModelSet)
                 let tint = tint_colour(state);
                 let translucent = models.is_translucent(state);
                 let my_block = block_index(state as u32);
+                let own_light = light_at(world, base_x + x, base_y + y, base_z + z);
                 for q in quads {
                     if let Some(d) = q.cull {
                         let (dx, dy, dz) = d.offset();
@@ -247,6 +258,13 @@ fn build_textured(world: &World, cx: i32, sy: usize, cz: i32, models: &ModelSet)
                     }
                     let base = if q.tint { tint } else { [255, 255, 255] };
                     let color = scale(base, q.shade, 255);
+                    let light = match q.cull {
+                        Some(d) => {
+                            let (dx, dy, dz) = d.offset();
+                            light_at(world, base_x + x + dx, base_y + y + dy, base_z + z + dz)
+                        }
+                        None => own_light,
+                    };
                     let start = mesh.vertices.len() as u32;
                     for i in 0..4 {
                         let p = q.pos[i];
@@ -254,6 +272,7 @@ fn build_textured(world: &World, cx: i32, sy: usize, cz: i32, models: &ModelSet)
                             pos: [x as f32 + p[0], y as f32 + p[1], z as f32 + p[2]],
                             uv: atlas_uv(q.uv[i]),
                             color,
+                            light,
                         });
                     }
                     let quad = [start, start + 1, start + 2, start, start + 2, start + 3];
@@ -333,12 +352,14 @@ fn build_flat(world: &World, cx: i32, sy: usize, cz: i32) -> MeshData {
                         (base[2] as f32 * k).min(255.0) as u8,
                         alpha,
                     ];
+                    let light = light_at(world, base_x + x + dx, base_y + y + dy, base_z + z + dz);
                     let start = mesh.vertices.len() as u32;
                     for c in face.corners(y0, y1) {
                         mesh.vertices.push(Vertex {
                             pos: [x as f32 + c[0], y as f32 + c[1], z as f32 + c[2]],
                             uv: WHITE_UV,
                             color,
+                            light,
                         });
                     }
                     let quad = [start, start + 1, start + 2, start, start + 2, start + 3];
@@ -365,7 +386,7 @@ mod tests {
         let mut w = World::new(0, 32);
         for cx in -1..=1 {
             for cz in -1..=1 {
-                w.chunks.insert((cx, cz), Chunk { sections: vec![None, None] });
+                w.chunks.insert((cx, cz), Chunk { sections: vec![None, None], ..Default::default() });
             }
         }
         for &(x, y, z, s) in blocks {
@@ -400,7 +421,7 @@ mod tests {
     #[test]
     fn faces_toward_unloaded_chunks_are_hidden() {
         let mut w = World::new(0, 16);
-        w.chunks.insert((0, 0), Chunk { sections: vec![Some(Box::new([0u16; SECTION_VOLUME]))] });
+        w.chunks.insert((0, 0), Chunk { sections: vec![Some(Box::new([0u16; SECTION_VOLUME]))], ..Default::default() });
         w.set_block(0, 5, 5, 1);
         let m = build_section(&w, 0, 0, 0, None);
         assert_eq!(m.vertices.len(), 20);
@@ -420,8 +441,8 @@ mod tests {
     }
 
     #[test]
-    fn vertex_is_20_bytes() {
-        assert_eq!(std::mem::size_of::<Vertex>(), 20);
+    fn vertex_is_24_bytes() {
+        assert_eq!(std::mem::size_of::<Vertex>(), 24);
     }
 
     #[test]

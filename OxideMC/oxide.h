@@ -44,8 +44,11 @@ uint64_t oxide_atlas(uint64_t known, uint32_t *width, uint32_t *height, const ui
 /// The item icon atlas (RGBA; 32×32 icons in item-id order, `columns` per
 /// row), or NULL before the game's files are loaded. Valid until the next call.
 const uint8_t *oxide_item_atlas(uint32_t *width, uint32_t *height, uint32_t *columns);
-/// 1: finger down to break (hold), 2: finger lifted, 3: tap to use/place.
+/// 1: finger down to break or attack (hold), 2: finger lifted, 3: tap to
+/// use/place, 5: start or stop flying.
 void oxide_action(int32_t kind);
+/// How bright the sky is now (about 0.2 at night to 1 at noon).
+float oxide_daylight(void);
 /// Progress of the block being broken, 0..1, or -1 when not breaking.
 float oxide_break_progress(void);
 /// 1 when the crosshair is on a block, whose x, y, z go into pos[3].

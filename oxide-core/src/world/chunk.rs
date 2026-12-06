@@ -9,9 +9,73 @@ pub const SECTION_VOLUME: usize = 4096;
 
 pub type Section = Box<[u16; SECTION_VOLUME]>;
 
+#[derive(Default)]
 pub struct Chunk {
     /// One per 16-block slice, bottom first. `None` is all air.
     pub sections: Vec<Option<Section>>,
+    /// Sky light and block light, one 2048-byte array of 4-bit levels per
+    /// light section: one below the world, one per section, one above.
+    /// `None`: not sent (sky counts as full, block light as dark).
+    pub sky: Vec<Option<Box<[u8]>>>,
+    pub block_light: Vec<Option<Box<[u8]>>>,
+}
+
+/// Light arrays from a chunk or `light_update` packet. Each list has one
+/// entry per light section; `Some` replaces what's there.
+#[derive(Default, Debug)]
+pub struct LightData {
+    pub sky: Vec<Option<Box<[u8]>>>,
+    pub block: Vec<Option<Box<[u8]>>>,
+}
+
+fn read_bitset(r: &mut Reader) -> WireResult<Vec<u64>> {
+    let n = r.varint()?;
+    if n < 0 || n as usize * 8 > r.remaining() {
+        return Err(WireError("bad bit set".into()));
+    }
+    (0..n).map(|_| r.i64().map(|v| v as u64)).collect()
+}
+
+fn bit(set: &[u64], i: usize) -> bool {
+    set.get(i / 64).map(|w| w >> (i % 64) & 1 == 1).unwrap_or(false)
+}
+
+/// The light part of a chunk or `light_update` packet.
+pub fn read_light(r: &mut Reader, light_sections: usize) -> WireResult<LightData> {
+    let sky_mask = read_bitset(r)?;
+    let block_mask = read_bitset(r)?;
+    let empty_sky = read_bitset(r)?;
+    let empty_block = read_bitset(r)?;
+    let mut read_arrays = |r: &mut Reader, mask: &[u64], empty: &[u64]| -> WireResult<Vec<Option<Box<[u8]>>>> {
+        let n = r.varint()?;
+        if n < 0 || n as usize > light_sections + 2 {
+            return Err(WireError("bad light count".into()));
+        }
+        let mut arrays = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            arrays.push(r.byte_array()?.to_vec().into_boxed_slice());
+        }
+        let mut arrays = arrays.into_iter();
+        let mut out = vec![None; light_sections];
+        for (i, slot) in out.iter_mut().enumerate() {
+            if bit(mask, i) {
+                *slot = arrays.next().filter(|a| a.len() == 2048);
+            } else if bit(empty, i) {
+                *slot = Some(vec![0u8; 2048].into_boxed_slice());
+            }
+        }
+        Ok(out)
+    };
+    let sky = read_arrays(r, &sky_mask, &empty_sky)?;
+    let block = read_arrays(r, &block_mask, &empty_block)?;
+    Ok(LightData { sky, block })
+}
+
+/// A 4-bit light level from an array, at a position inside its section.
+#[inline]
+fn nibble(a: &[u8], x: i32, y: i32, z: i32) -> u8 {
+    let i = (((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize;
+    (a[i >> 1] >> ((i & 1) * 4)) & 15
 }
 
 pub struct World {
@@ -51,6 +115,51 @@ impl World {
             Some(s) => s[section_index((x & 15) as usize, (rel & 15) as usize, (z & 15) as usize)],
             None => 0,
         })
+    }
+
+    pub fn light_section_count(&self) -> usize {
+        self.section_count() + 2
+    }
+
+    /// Sky and block light at a position (0..15).
+    pub fn light(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
+        let Some(chunk) = self.chunks.get(&(x >> 4, z >> 4)) else { return (15, 0) };
+        let ls = ((y - self.min_y) >> 4) + 1;
+        if ls < 0 {
+            return (0, 0);
+        }
+        let ls = ls as usize;
+        if ls >= self.light_section_count() {
+            return (15, 0);
+        }
+        let sky = match chunk.sky.get(ls).and_then(|a| a.as_deref()) {
+            Some(a) => nibble(a, x, y - self.min_y, z),
+            None => 15,
+        };
+        let block = match chunk.block_light.get(ls).and_then(|a| a.as_deref()) {
+            Some(a) => nibble(a, x, y - self.min_y, z),
+            None => 0,
+        };
+        (sky, block)
+    }
+
+    /// Applies new light arrays to a loaded chunk. Returns false if it isn't.
+    pub fn apply_light(&mut self, cx: i32, cz: i32, light: LightData) -> bool {
+        let n = self.light_section_count();
+        let Some(chunk) = self.chunks.get_mut(&(cx, cz)) else { return false };
+        chunk.sky.resize(n, None);
+        chunk.block_light.resize(n, None);
+        for (i, a) in light.sky.into_iter().enumerate().take(n) {
+            if a.is_some() {
+                chunk.sky[i] = a;
+            }
+        }
+        for (i, a) in light.block.into_iter().enumerate().take(n) {
+            if a.is_some() {
+                chunk.block_light[i] = a;
+            }
+        }
+        true
     }
 
     pub fn is_loaded(&self, x: i32, z: i32) -> bool {
@@ -167,7 +276,8 @@ pub fn read_sections(data: &[u8], count: usize) -> WireResult<Vec<Option<Section
 
 /// A whole `level_chunk_with_light` packet body (after the id): the chunk's
 /// position and sections.
-pub fn read_chunk_packet(r: &mut Reader, section_count: usize) -> WireResult<(i32, i32, Vec<Option<Section>>)> {
+/// A chunk packet: position, blocks, and light (None if unreadable).
+pub fn read_chunk_packet(r: &mut Reader, section_count: usize) -> WireResult<(i32, i32, Vec<Option<Section>>, Option<LightData>)> {
     let x = r.i32()?;
     let z = r.i32()?;
     let heightmaps = r.varint()?;
@@ -184,7 +294,22 @@ pub fn read_chunk_packet(r: &mut Reader, section_count: usize) -> WireResult<(i3
     }
     let data = r.byte_array()?;
     let sections = read_sections(data, section_count)?;
-    Ok((x, z, sections))
+    // Block entities (chests, signs…): packed x/z, y, type, data.
+    let light = (|| -> WireResult<LightData> {
+        let n = r.varint()?;
+        if n < 0 || n as usize > r.remaining() {
+            return Err(WireError("bad block entity count".into()));
+        }
+        for _ in 0..n {
+            r.u8()?;
+            r.i16()?;
+            r.varint()?;
+            crate::proto::nbt::read_network(r)?;
+        }
+        read_light(r, section_count + 2)
+    })()
+    .ok();
+    Ok((x, z, sections, light))
 }
 
 /// A packed block position (x 26 bits, z 26 bits, y 12 bits).
@@ -208,6 +333,35 @@ mod tests {
 
     fn pack_section(x: i32, y: i32, z: i32) -> i64 {
         (i64::from(x) & 0x3F_FFFF) << 42 | (i64::from(z) & 0x3F_FFFF) << 20 | (i64::from(y) & 0xF_FFFF)
+    }
+
+    #[test]
+    fn light_reads_and_looks_up() {
+        let mut b = Vec::new();
+        // sky mask: section 1 (the world's lowest section); block: none;
+        // empty sky: section 2; empty block: none.
+        write_varint(&mut b, 1);
+        b.extend(2i64.to_be_bytes());
+        write_varint(&mut b, 0);
+        write_varint(&mut b, 1);
+        b.extend(4i64.to_be_bytes());
+        write_varint(&mut b, 0);
+        write_varint(&mut b, 1);
+        write_varint(&mut b, 2048);
+        let mut arr = vec![0u8; 2048];
+        arr[0] = 0x0F; // x 0, y 0, z 0 → 15; x 1 → 0
+        arr[1] = 0x70; // x 3 → 7
+        b.extend(&arr);
+        write_varint(&mut b, 0);
+        let light = read_light(&mut crate::proto::wire::Reader::new(&b), 4).unwrap();
+        let mut w = World::new(0, 32);
+        w.chunks.insert((0, 0), Chunk { sections: vec![None, None], ..Default::default() });
+        assert!(w.apply_light(0, 0, light));
+        assert_eq!(w.light(0, 0, 0), (15, 0));
+        assert_eq!(w.light(1, 0, 0), (0, 0));
+        assert_eq!(w.light(3, 0, 0), (7, 0));
+        assert_eq!(w.light(0, 20, 0), (0, 0)); // empty
+        assert_eq!(w.light(0, 40, 0), (15, 0)); // above the world
     }
 
     #[test]
@@ -257,7 +411,7 @@ mod tests {
         data.extend(section_bytes(false));
         let sections = read_sections(&data, w.section_count()).unwrap();
         assert_eq!(sections.len(), 24);
-        w.chunks.insert((-1, 2), Chunk { sections });
+        w.chunks.insert((-1, 2), Chunk { sections, ..Default::default() });
         assert_eq!(w.block(-16, -64, 32), Some(1));
         assert_eq!(w.block(-1, -64, 47), Some(1));
         assert_eq!(w.block(-1, -63, 47), Some(0));

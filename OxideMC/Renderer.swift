@@ -34,7 +34,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var atlasVersion: UInt64 = 0
 
     /// Bytes per vertex: must match oxide-core's world::mesh::Vertex.
-    static let vertexSize = 20
+    static let vertexSize = 24
 
     static let sky = SIMD4<Float>(0.53, 0.74, 0.95, 1)
     /// How far to draw, in blocks (the render distance setting, in chunks).
@@ -125,6 +125,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             out.append(contentsOf: [1, 0, 1, 0])        // uv inside the white slot
             out.append(contentsOf: [0, 0, 0, 150])      // translucent black
+            out.append(contentsOf: [15, 15, 0, 0])      // fully lit
         }
         for (a, b) in edges {
             push(c[a])
@@ -185,9 +186,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                 DispatchQueue.main.async { Engine.shared.worldReady = true }
             }
             let cols = (0..<4).map { c in SIMD4<Float>(matrix[c * 4], matrix[c * 4 + 1], matrix[c * 4 + 2], matrix[c * 4 + 3]) }
+            let daylight = oxide_daylight()
+            let sky = SIMD4<Float>(Self.sky.x * daylight, Self.sky.y * daylight, Self.sky.z * max(daylight, 0.35), 1)
+            view.clearColor = MTLClearColor(red: Double(sky.x), green: Double(sky.y), blue: Double(sky.z), alpha: 1)
             var uniforms = Uniforms(viewProj: simd_float4x4(columns: (cols[0], cols[1], cols[2], cols[3])),
-                                    fogColor: Self.sky,
-                                    fog: SIMD4<Float>(Float(Self.renderDistance * 0.6), Float(Self.renderDistance), 0, 0))
+                                    fogColor: sky,
+                                    fog: SIMD4<Float>(Float(Self.renderDistance * 0.6), Float(Self.renderDistance), daylight, 0))
             let camera = SIMD3<Double>(eye[0], eye[1], eye[2])
             let limit = Self.renderDistance + 24
             var visible: [(SectionMesh, Double)] = []
