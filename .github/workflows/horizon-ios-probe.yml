@@ -8,9 +8,6 @@ on:
     branches: [horizon-port]
   workflow_dispatch:
 
-env:
-  HORIZON_COMMIT: 11cd443
-
 jobs:
   probe:
     runs-on: macos-15
@@ -18,12 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch Horizon at the pinned commit
-        run: |
-          git clone --filter=blob:none https://github.com/horizon-rust/horizon.git hz
-          cd hz
-          git checkout "$HORIZON_COMMIT"
-          git log -1 --format='Horizon %h %cd %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Fetch the Horizon source (the horizon-src branch)
+        uses: actions/checkout@v4
+        with:
+          ref: horizon-src
+          path: hz
 
       - name: Apply CryoxideMC's changes
         run: sh horizon/apply.sh hz
