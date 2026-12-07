@@ -3,52 +3,344 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OxideMC — Minecraft: Java Edition for iPhone and iPad</title>
-<meta name="description" content="OxideMC is a Minecraft: Java Edition client for iPhone and iPad, written from scratch in Rust. No JIT, no Java.">
+<title>CryoxideMC: Minecraft Java Edition for iPhone and iPad</title>
+<meta name="description" content="CryoxideMC is a Minecraft: Java Edition client for iPhone and iPad, written from scratch in Rust by Frost Studios. No JIT, no Java.">
+<meta name="theme-color" content="#0b1118">
+<meta property="og:title" content="CryoxideMC">
+<meta property="og:description" content="Minecraft: Java Edition for iPhone and iPad, written from scratch in Rust.">
+<meta property="og:image" content="https://froststudios.org/icon.png">
 <link rel="icon" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <style>
-  :root { color-scheme: dark; --rust: #c2410c; --bg: #111214; --card: #1b1d21; --text: #e9e7e4; --muted: #a3a09b; }
+  :root {
+    color-scheme: dark;
+    --bg: #0b1118; --bg2: #0f1821; --card: #131e29; --line: #1f2e3c;
+    --text: #e8eef3; --muted: #93a4b3;
+    --ice: #8fd8ff; --ice-deep: #3aa7e0; --rust: #e8692a; --rust-light: #ff9a5c;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
-  main { max-width: 760px; margin: 0 auto; padding: 56px 22px 80px; }
-  header { display: flex; align-items: center; gap: 18px; }
-  header img { width: 84px; height: 84px; image-rendering: pixelated; }
-  h1 { font-size: 40px; margin: 0; letter-spacing: -0.5px; }
-  .tag { color: var(--muted); margin: 4px 0 0; }
-  h2 { margin-top: 44px; font-size: 22px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-top: 18px; }
-  .card { background: var(--card); border-radius: 14px; padding: 16px 18px; }
-  .card b { display: block; margin-bottom: 4px; color: #fdba74; }
-  a { color: #fb923c; }
-  footer { margin-top: 56px; color: var(--muted); font-size: 14px; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+  a { color: var(--ice); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
+
+  /* Nav */
+  nav { position: sticky; top: 0; z-index: 10; background: rgba(11,17,24,.82); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
+  nav .wrap { display: flex; align-items: center; gap: 22px; height: 62px; }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; font-size: 18px; letter-spacing: -.2px; }
+  .brand img { width: 30px; height: 30px; image-rendering: pixelated; }
+  .brand:hover { text-decoration: none; }
+  nav .links { display: flex; gap: 22px; margin-left: auto; font-size: 15px; }
+  nav .links a { color: var(--muted); }
+  nav .links a:hover { color: var(--text); text-decoration: none; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px; border-radius: 12px; font-weight: 600; font-size: 16px; border: 1px solid transparent; transition: transform .15s, background .15s; }
+  .btn:hover { text-decoration: none; transform: translateY(-1px); }
+  .btn.primary { background: linear-gradient(180deg, var(--rust-light), var(--rust)); color: #1a0d05; box-shadow: 0 6px 24px rgba(232,105,42,.28); }
+  .btn.ghost { border-color: #2c4153; color: var(--text); background: rgba(143,216,255,.05); }
+  .btn.small { padding: 8px 16px; font-size: 14px; border-radius: 10px; }
+
+  /* Hero */
+  .hero { position: relative; overflow: hidden; padding: 84px 0 64px; background:
+      radial-gradient(900px 420px at 80% -10%, rgba(58,167,224,.22), transparent 60%),
+      radial-gradient(700px 380px at 0% 10%, rgba(232,105,42,.12), transparent 60%); }
+  .hero .split { display: grid; grid-template-columns: 1fr 1.15fr; gap: 48px; align-items: center; }
+  .eyebrow { display: inline-block; font-size: 13px; font-weight: 600; letter-spacing: .8px; text-transform: uppercase; color: var(--ice); background: rgba(143,216,255,.08); border: 1px solid rgba(143,216,255,.22); padding: 5px 12px; border-radius: 99px; }
+  h1 { font-size: clamp(38px, 5.4vw, 62px); line-height: 1.04; margin: 18px 0 16px; letter-spacing: -1.4px; }
+  h1 .cryo { background: linear-gradient(90deg, #d8f3ff, var(--ice) 45%, var(--rust-light)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { font-size: 19px; color: var(--muted); max-width: 30em; margin: 0 0 28px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .fine { font-size: 13px; color: var(--muted); margin-top: 14px; }
+
+  .device { position: relative; aspect-ratio: 19.5 / 9; border-radius: 34px; padding: 12px; background: linear-gradient(145deg, #2a3642, #10171e); box-shadow: 0 30px 80px rgba(0,0,0,.55), inset 0 0 0 1px #3a4855; }
+  .device canvas { display: block; width: 100%; height: 100%; border-radius: 24px; image-rendering: pixelated; background: #9fd4f0; }
+  .hud { position: absolute; inset: 12px; pointer-events: none; }
+  .pad { position: absolute; left: 6%; bottom: 12%; width: 17%; aspect-ratio: 1; border-radius: 50%; border: 2px solid rgba(255,255,255,.55); background: rgba(255,255,255,.12); }
+  .pad::after { content: ""; position: absolute; inset: 32%; border-radius: 50%; background: rgba(255,255,255,.55); }
+  .jump { position: absolute; right: 7%; bottom: 14%; width: 11%; aspect-ratio: 1; border-radius: 50%; border: 2px solid rgba(255,255,255,.55); background: rgba(255,255,255,.12); }
+  .bar { position: absolute; left: 50%; bottom: 5%; transform: translateX(-50%); display: flex; gap: 2px; padding: 2px; background: rgba(0,0,0,.35); border: 2px solid rgba(255,255,255,.4); }
+  .bar i { display: block; width: clamp(12px, 2.2vw, 22px); aspect-ratio: 1; border: 1px solid rgba(255,255,255,.18); }
+  .bar i:first-child { outline: 2px solid #fff; }
+  .cross { position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; transform: translate(-50%,-50%); }
+  .cross::before, .cross::after { content: ""; position: absolute; background: rgba(255,255,255,.85); }
+  .cross::before { left: 7px; top: 0; width: 2px; height: 16px; }
+  .cross::after { top: 7px; left: 0; height: 2px; width: 16px; }
+
+  /* Stats */
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 18px; background: var(--bg2); margin-top: 56px; }
+  .stats div { padding: 22px 24px; border-left: 1px solid var(--line); }
+  .stats div:first-child { border-left: 0; }
+  .stats b { display: block; font-size: 26px; letter-spacing: -.5px; }
+  .stats span { color: var(--muted); font-size: 14px; }
+
+  /* Sections */
+  section { padding: 84px 0 0; }
+  h2 { font-size: clamp(28px, 3.6vw, 40px); letter-spacing: -.8px; margin: 0 0 10px; line-height: 1.1; }
+  .sub { color: var(--muted); margin: 0 0 34px; max-width: 40em; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px; transition: border-color .2s, transform .2s; }
+  .card:hover { border-color: #2e4659; transform: translateY(-2px); }
+  .card h3 { margin: 14px 0 6px; font-size: 18px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15.5px; }
+  .ico { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: rgba(143,216,255,.1); color: var(--ice); }
+  .ico.r { background: rgba(232,105,42,.12); color: var(--rust-light); }
+  .ico svg { width: 22px; height: 22px; }
+
+  /* Steps */
+  .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; counter-reset: s; }
+  .step { position: relative; padding: 24px 22px 22px; border-radius: 18px; background: var(--card); border: 1px solid var(--line); }
+  .step::before { counter-increment: s; content: counter(s); display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; font-weight: 700; background: linear-gradient(180deg, var(--rust-light), var(--rust)); color: #1a0d05; margin-bottom: 14px; }
+  .step h3 { margin: 0 0 6px; font-size: 17px; }
+  .step p { margin: 0; color: var(--muted); font-size: 15px; }
+  .note { margin-top: 18px; padding: 16px 20px; border-radius: 14px; border: 1px solid rgba(143,216,255,.22); background: rgba(143,216,255,.06); color: #cfe6f3; font-size: 15px; }
+
+  /* Roadmap */
+  .road { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; }
+  .road .card { background: linear-gradient(160deg, #14212d, #111a23); }
+  .tagline { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: var(--rust-light); }
+
+  /* FAQ */
+  details { border-bottom: 1px solid var(--line); padding: 18px 4px; }
+  details:first-of-type { border-top: 1px solid var(--line); }
+  summary { cursor: pointer; font-weight: 600; font-size: 17px; list-style: none; display: flex; justify-content: space-between; gap: 16px; }
+  summary::-webkit-details-marker { display: none; }
+  summary::after { content: "+"; color: var(--ice); font-size: 22px; line-height: 1; transition: transform .2s; }
+  details[open] summary::after { transform: rotate(45deg); }
+  details p { color: var(--muted); margin: 10px 0 0; max-width: 46em; }
+
+  /* Support */
+  .support { margin-top: 84px; border-radius: 24px; padding: 44px; background:
+      radial-gradient(600px 240px at 100% 0%, rgba(232,105,42,.18), transparent 60%),
+      radial-gradient(600px 260px at 0% 100%, rgba(58,167,224,.2), transparent 60%), var(--bg2);
+      border: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: space-between; }
+  .support h2 { margin: 0 0 6px; }
+  .support p { margin: 0; color: var(--muted); }
+
+  footer { margin-top: 72px; padding: 34px 0 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 18px 40px; justify-content: space-between; }
+  footer .flinks { display: flex; gap: 20px; flex-wrap: wrap; }
+  footer a { color: var(--muted); }
+
+  @media (max-width: 900px) {
+    .hero { padding-top: 48px; }
+    .hero .split { grid-template-columns: 1fr; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .stats div:nth-child(3) { border-left: 0; }
+    .stats div:nth-child(n+3) { border-top: 1px solid var(--line); }
+    .steps { grid-template-columns: repeat(2, 1fr); }
+    nav .links a:not(.keep) { display: none; }
+  }
+  @media (max-width: 560px) {
+    .steps { grid-template-columns: 1fr; }
+    .support { padding: 28px; }
+    .device { border-radius: 24px; padding: 8px; }
+    .device canvas { border-radius: 17px; }
+    .hud { inset: 8px; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <img src="gear.png" alt="OxideMC gear logo">
-    <div>
-      <h1>OxideMC</h1>
-      <p class="tag">Minecraft: Java Edition for iPhone and iPad, written from scratch in Rust.</p>
-    </div>
-  </header>
 
-  <h2>Why OxideMC</h2>
-  <div class="grid">
-    <div class="card"><b>No JIT, no Java</b>Runs natively, so there's nothing to enable and no extra memory needed.</div>
-    <div class="card"><b>Bedrock-style touch</b>D-pad, jump, tap to place, hold to break, and a layout you can rearrange.</div>
-    <div class="card"><b>Your own game files</b>Sign in with the Microsoft account that owns Minecraft; textures and sounds come straight from Mojang.</div>
-    <div class="card"><b>Servers and singleplayer</b>Join Java servers or build in creative worlds on your device.</div>
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="gear.png" alt="">CryoxideMC</a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="#faq">FAQ</a>
+      <a class="keep btn primary small" href="https://github.com/lehithomson77-create/OxideMC/releases/latest">Download</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap split">
+    <div>
+      <span class="eyebrow">By Frost Studios</span>
+      <h1>Minecraft: Java Edition, <span class="cryo">on iPhone and iPad.</span></h1>
+      <p class="lead">CryoxideMC is a Java Edition client written from scratch in Rust. It runs natively, so there's no JIT to enable and no Java running on your device.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/lehithomson77-create/OxideMC/releases/latest">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>
+          Download the IPA</a>
+        <a class="btn ghost" href="#install">How to install</a>
+      </div>
+      <p class="fine">Free. Needs a Microsoft account that owns Minecraft: Java Edition.</p>
+    </div>
+    <div class="device" aria-hidden="true">
+      <canvas id="scene" width="390" height="180"></canvas>
+      <div class="hud">
+        <div class="cross"></div>
+        <div class="pad"></div>
+        <div class="jump"></div>
+        <div class="bar"><i style="background:#7a5230"></i><i style="background:#8c8c8c"></i><i style="background:#e8f4fb"></i><i style="background:#6fb8e6"></i><i style="background:#b8572a"></i><i></i><i></i><i></i><i></i></div>
+      </div>
+    </div>
+  </div>
+  <div class="wrap">
+    <div class="stats">
+      <div><b>0</b><span>JIT or Java needed</span></div>
+      <div><b>26.3</b><span>Java servers supported</span></div>
+      <div><b>3</b><span>Dimensions: Overworld, Nether, End</span></div>
+      <div><b>0</b><span>Ads while you play</span></div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section id="features">
+    <h2>The real Java Edition, made for touch</h2>
+    <p class="sub">Your worlds, your servers and your skin, with controls built for iPhone and iPad.</p>
+    <div class="grid">
+      <div class="card"><div class="ico r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></div><h3>Native Rust engine</h3><p>Built from the ground up in Rust with a Metal renderer, so it starts fast and stays smooth.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l9 4 9-4M3 12l9 4 9-4M12 3l9 4-9 4-9-4 9-4z"/></svg></div><h3>Survival and creative</h3><p>Hunger, health, armour, crafting, furnaces, chests and mobs, or fly around and build freely.</p></div>
+      <div class="card"><div class="ico r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="1"/><path d="M10 8h4v8h-4z"/></svg></div><h3>The Nether and the End</h3><p>Light a portal, find a fortress, follow your eye of ender to a stronghold and fight the dragon.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21V10l9-6 9 6v11M9 21v-6h6v6"/></svg></div><h3>Every structure</h3><p>Villages, temples, monuments, mansions, trial chambers, end cities and more, with their loot.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/></svg></div><h3>Java servers</h3><p>Join the same Java Edition servers your friends play on from their PCs.</p></div>
+      <div class="card"><div class="ico r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12h4m-2-2v4M15 11h.01M18 13h.01"/><path d="M17.3 5H6.7A4 4 0 0 0 2.8 8.4L2 15.5A2.6 2.6 0 0 0 6.6 17.6L9 15h6l2.4 2.6A2.6 2.6 0 0 0 22 15.5l-.8-7.1A4 4 0 0 0 17.3 5z"/></svg></div><h3>Touch, controller or keyboard</h3><p>Rearrangeable touch controls, plus game controllers and keyboard and mouse.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M17 11a3 3 0 1 0 0-6M22 21a6 6 0 0 0-4-5.6"/></svg></div><h3>Skins and friends</h3><p>Change your skin from the app, and see which friends are online and join them.</p></div>
+      <div class="card"><div class="ico r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></div><h3>Import and back up worlds</h3><p>Bring worlds in from your PC, export them back, and keep backups in the Files app.</p></div>
+    </div>
+  </section>
+
+  <section id="install">
+    <h2>Install in a few minutes</h2>
+    <p class="sub">CryoxideMC isn't on the App Store. You install it yourself with a sideloading app.</p>
+    <div class="steps">
+      <div class="step"><h3>Download</h3><p>Get the latest <b>CryoxideMC.ipa</b> from the <a href="https://github.com/lehithomson77-create/OxideMC/releases/latest">releases page</a>.</p></div>
+      <div class="step"><h3>Install</h3><p>Open it with a sideloading app such as AltStore, SideStore or Sideloadly to sign and install it.</p></div>
+      <div class="step"><h3>Sign in</h3><p>Sign in with Microsoft. The game's textures and sounds download straight from Mojang.</p></div>
+      <div class="step"><h3>Play</h3><p>Make a world, join a server, or import a world from your PC.</p></div>
+    </div>
+    <div class="note">You need a Microsoft account that owns Minecraft: Java Edition. CryoxideMC doesn't include any of Mojang's files; it uses the copy you bought.</div>
+  </section>
+
+  <section id="next">
+    <h2>Coming next</h2>
+    <p class="sub">What Frost Studios is working on now.</p>
+    <div class="road">
+      <div class="card"><span class="tagline">In progress</span><h3>A new launcher</h3><p>Landscape design with Play, Servers, Friends and Account tabs, and settings one tap away.</p></div>
+      <div class="card"><span class="tagline">In progress</span><h3>An even more exact engine</h3><p>Moving to a more complete Rust engine so blocks, mobs and redstone behave just like on PC.</p></div>
+      <div class="card"><span class="tagline">Planned</span><h3>Open source</h3><p>The code will be published on GitHub so anyone can see how it works.</p></div>
+    </div>
+  </section>
+
+  <section id="faq">
+    <h2>Questions</h2>
+    <p class="sub">The things people ask most.</p>
+    <details><summary>Is it free?</summary><p>Yes. The launcher screens show a small ad, which pays for development. There are never ads while you play.</p></details>
+    <details><summary>Do I need to own Minecraft?</summary><p>Yes, you need Minecraft: Java Edition on your Microsoft account. CryoxideMC uses that to download the game's textures and sounds and to join servers.</p></details>
+    <details><summary>Do I need JIT or a jailbreak?</summary><p>No. CryoxideMC is a native app written in Rust, so it doesn't run Java and doesn't need JIT or a jailbreak.</p></details>
+    <details><summary>Which servers can I join?</summary><p>Java Edition servers running Minecraft 26.3. Bedrock servers aren't supported.</p></details>
+    <details><summary>Is it on the App Store?</summary><p>No. Download the IPA from GitHub and install it with a sideloading app such as AltStore, SideStore or Sideloadly.</p></details>
+    <details><summary>Will my worlds carry over when I update?</summary><p>Yes. Install the new IPA over the old one and your worlds, settings and sign-in stay. You can also back up worlds to the Files app first.</p></details>
+    <details><summary>Is this an official Minecraft app?</summary><p>No. CryoxideMC is made by Frost Studios and isn't approved by or associated with Mojang or Microsoft.</p></details>
+  </section>
+
+  <div class="support">
+    <div>
+      <h2>Need help?</h2>
+      <p>Email us or open an issue on GitHub, and we'll get back to you.</p>
+    </div>
+    <div class="cta">
+      <a class="btn primary" href="mailto:support@froststudios.org">support@froststudios.org</a>
+      <a class="btn ghost" href="https://github.com/lehithomson77-create/OxideMC/issues">GitHub issues</a>
+    </div>
   </div>
 
-  <h2>Support</h2>
-  <p>Questions or problems? Open an issue on <a href="https://github.com/lehithomson77-create/OxideMC/issues">GitHub</a>.</p>
-  <p><a href="privacy.html">Privacy policy</a></p>
-
-  <footer>
-    © Frost Studios. All rights reserved.<br>
-    Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
-  </footer>
 </main>
+
+<footer>
+  <div class="wrap">
+    <div>© 2026 Frost Studios<br>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</div>
+    <div class="flinks">
+      <a href="privacy.html">Privacy policy</a>
+      <a href="mailto:support@froststudios.org">Contact</a>
+      <a href="https://github.com/lehithomson77-create/OxideMC">GitHub</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+// A small original winter scene drawn with plain colours (no game textures).
+(function () {
+  const c = document.getElementById('scene');
+  if (!c) return;
+  const g = c.getContext('2d');
+  const W = c.width, H = c.height, S = 6; // block size in canvas pixels
+  const cols = Math.ceil(W / S), rows = Math.ceil(H / S);
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const heights = [];
+  for (let x = 0; x < cols; x++) {
+    const h = 15 + Math.sin(x / 9) * 4 + Math.sin(x / 3.7) * 1.6 + Math.sin(x / 23) * 3;
+    heights.push(Math.round(h));
+  }
+  const trees = [8, 21, 47, 52];
+  const shade = (hex, f) => {
+    const n = parseInt(hex.slice(1), 16);
+    const r = Math.min(255, ((n >> 16) & 255) * f), gg = Math.min(255, ((n >> 8) & 255) * f), b = Math.min(255, (n & 255) * f);
+    return `rgb(${r|0},${gg|0},${b|0})`;
+  };
+  const flakes = Array.from({ length: 70 }, () => ({ x: rnd() * W, y: rnd() * H, s: 0.4 + rnd() * 0.9 }));
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function block(x, y, col) {
+    g.fillStyle = shade(col, 0.9 + rnd() * 0.2);
+    g.fillRect(x * S, y * S, S, S);
+  }
+  function terrain() {
+    seed = 7;
+    const sky = g.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, '#6db8e6'); sky.addColorStop(1, '#cfeaf8');
+    g.fillStyle = sky; g.fillRect(0, 0, W, H);
+    // distant hills
+    g.fillStyle = '#b9dcef';
+    for (let x = 0; x < cols; x++) {
+      const h = 11 + Math.round(Math.sin(x / 6 + 2) * 3 + Math.sin(x / 15) * 2);
+      g.fillRect(x * S, (rows - h - 4) * S, S, (h + 4) * S);
+    }
+    // sun with a rusty glow
+    g.fillStyle = '#ffd7b0'; g.fillRect(W * 0.64, H * 0.1, S * 4, S * 4);
+    g.fillStyle = 'rgba(255,154,92,.35)'; g.fillRect(W * 0.64 - S, H * 0.1 - S, S * 6, S * 6);
+    for (let x = 0; x < cols; x++) {
+      const top = rows - heights[x];
+      for (let y = top; y < rows; y++) {
+        let col = '#8a8f96';
+        if (y === top) col = '#f2f8fc';
+        else if (y < top + 3) col = '#7a5536';
+        else if (rnd() < 0.015) col = '#c0612b'; // copper-ish ore
+        block(x, y, col);
+      }
+    }
+    // a frozen pond
+    for (let x = 28; x < 38; x++) block(x, rows - heights[x], '#9fd6f2');
+    for (const tx of trees) {
+      const base = rows - heights[tx] - 1;
+      for (let i = 0; i < 4; i++) block(tx, base - i, '#5b3d24');
+      for (let dx = -2; dx <= 2; dx++) for (let dy = 3; dy <= 6; dy++) {
+        if (Math.abs(dx) + (dy - 3) > 4) continue;
+        block(tx + dx, base - dy, dy === 6 || Math.abs(dx) === 2 && dy === 4 ? '#eef6fb' : '#2f5d43');
+      }
+    }
+  }
+  // Draw the terrain once, keep a copy, then animate only the snow on top.
+  const off = document.createElement('canvas'); off.width = W; off.height = H;
+  const ctx = g;
+  terrain();
+  off.getContext('2d').drawImage(c, 0, 0);
+  function frame() {
+    ctx.drawImage(off, 0, 0);
+    ctx.fillStyle = 'rgba(255,255,255,.9)';
+    for (const f of flakes) {
+      ctx.fillRect(f.x | 0, f.y | 0, 2, 2);
+      if (!still) { f.y += f.s; f.x += Math.sin(f.y / 14) * 0.3; if (f.y > H) { f.y = -2; f.x = Math.random() * W; } }
+    }
+    if (!still) requestAnimationFrame(frame);
+  }
+  frame();
+})();
+</script>
 </body>
 </html>

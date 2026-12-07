@@ -3,37 +3,64 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OxideMC — Privacy policy</title>
+<title>Privacy policy · CryoxideMC</title>
+<meta name="theme-color" content="#0b1118">
 <link rel="icon" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <style>
-  :root { color-scheme: dark; }
-  body { margin: 0; font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #111214; color: #e9e7e4; }
-  main { max-width: 720px; margin: 0 auto; padding: 48px 22px 80px; }
-  a { color: #fb923c; }
-  h2 { margin-top: 32px; font-size: 20px; }
+  :root { color-scheme: dark; --bg: #0b1118; --line: #1f2e3c; --text: #e8eef3; --muted: #93a4b3; --ice: #8fd8ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 17px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+  a { color: var(--ice); }
+  nav { border-bottom: 1px solid var(--line); }
+  nav div { max-width: 760px; margin: 0 auto; padding: 0 22px; height: 62px; display: flex; align-items: center; }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; font-size: 18px; text-decoration: none; }
+  .brand img { width: 30px; height: 30px; image-rendering: pixelated; }
+  main { max-width: 760px; margin: 0 auto; padding: 44px 22px 80px; }
+  h1 { font-size: 40px; letter-spacing: -1px; margin: 0 0 6px; }
+  .updated { color: var(--muted); margin: 0 0 30px; }
+  h2 { margin: 36px 0 8px; font-size: 21px; }
+  p, li { color: #cdd8e1; }
+  footer { margin-top: 56px; padding-top: 24px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
 </style>
 </head>
 <body>
+<nav><div><a class="brand" href="index.html"><img src="gear.png" alt="">CryoxideMC</a></div></nav>
 <main>
   <h1>Privacy policy</h1>
-  <p>OxideMC is made by Frost Studios. This page explains what the app does with your information.</p>
+  <p class="updated">Last updated 6 December 2026</p>
+  <p>CryoxideMC is made by Frost Studios. This page explains what the app does with your information.</p>
 
   <h2>Microsoft sign-in</h2>
-  <p>When you sign in, you log in on Microsoft's own page. OxideMC receives a sign-in token from Microsoft, Xbox Live and Minecraft services so you can join servers. The token is kept in your device's keychain and is never sent to Frost Studios.</p>
+  <p>You sign in on Microsoft's own page. CryoxideMC receives sign-in tokens from Microsoft, Xbox Live and Minecraft services so it can download the game's files and join servers. The tokens are kept in your device's keychain and are never sent to Frost Studios, except as described under Friends below.</p>
 
-  <h2>Game files</h2>
-  <p>After you sign in, OxideMC downloads Minecraft's textures and sounds from Mojang's servers and keeps them on your device. Singleplayer worlds and your settings are stored only on your device.</p>
+  <h2>Game files and worlds</h2>
+  <p>After you sign in, CryoxideMC downloads Minecraft's textures and sounds from Mojang's servers and keeps them on your device. Singleplayer worlds, backups and your settings are stored only on your device, or wherever you choose to export them.</p>
+
+  <h2>Skins</h2>
+  <p>When you change your skin, the picture is uploaded straight to Mojang's servers, the same way the official launcher does it. Frost Studios never receives it.</p>
 
   <h2>Servers</h2>
   <p>When you join a server, it receives what any Minecraft client sends: your Minecraft username and ID, and what you do in the game. Each server has its own privacy rules.</p>
 
+  <h2>Friends</h2>
+  <p>If you use the friends features, the app sends your Minecraft token once to the Frost Studios friends service, which checks it with Mojang to confirm who you are and then gives the app its own session that lasts a day. The token itself isn't stored.</p>
+  <ul>
+    <li><b>Stored:</b> your Minecraft username and ID, and your friend list and friend requests.</li>
+    <li><b>Kept in memory only, never saved:</b> whether you're online, what you're doing (menu, a singleplayer world, or a server), the server address if you choose to share it, and invites.</li>
+  </ul>
+  <p>The service runs on Cloudflare. To delete your friends data, email us from the address below with your Minecraft username.</p>
+
   <h2>Ads</h2>
   <p>The launcher screens show ads from Google AdMob. Google may use device identifiers and similar data to show and measure ads, as described in <a href="https://policies.google.com/technologies/ads">Google's ad policy</a>. There are no ads while you play.</p>
 
-  <h2>Contact</h2>
-  <p>Questions: open an issue on <a href="https://github.com/lehithomson77-create/OxideMC/issues">GitHub</a>.</p>
+  <h2>Children</h2>
+  <p>CryoxideMC isn't directed at children under 13 and doesn't knowingly collect their information.</p>
 
-  <p><a href="index.html">← OxideMC</a></p>
+  <h2>Contact</h2>
+  <p>Questions about privacy: <a href="mailto:support@froststudios.org">support@froststudios.org</a>, or open an issue on <a href="https://github.com/lehithomson77-create/OxideMC/issues">GitHub</a>.</p>
+
+  <footer>© 2026 Frost Studios. Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</footer>
 </main>
 </body>
 </html>
