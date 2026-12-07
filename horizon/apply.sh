@@ -19,7 +19,9 @@ like_android() {
 # Vulkan HDR metadata, no OpenGL fallback), handle every Apple system.
 like_mac() {
   for f in "$@"; do
-    perl -pi -e 's/target_os = "macos"/target_vendor = "apple"/g' "$f"
+    # Only #[cfg] attributes and Cargo target tables: cfg!() checks pick the
+    # Mac's keyboard names and window rules, which stay the Mac's.
+    perl -pi -e 's/target_os = "macos"/target_vendor = "apple"/g if /#\[cfg|^\[target\./' "$f"
   done
 }
 
@@ -33,6 +35,13 @@ like_android \
 
 # 3. HDR metadata is a Vulkan call; on Apple systems it's skipped, as on the Mac.
 like_mac "$H/crates/horizon-hdr/Cargo.toml" "$H/crates/horizon-hdr/src/lib.rs"
+
+# 3b. The renderer opens its device through horizon-hdr only for Vulkan, and reads
+#     the screen's HDR the Apple way, on every Apple system.
+like_mac \
+  "$H/crates/horizon-client-render/src/gfx/surface_setup.rs" \
+  "$H/crates/horizon-client-render/src/gfx/device.rs" \
+  "$H/crates/horizon-client-render/src/gfx.rs"
 
 # 4. No OpenGL fallback on iPhone (wgpu's GL backend doesn't run there): only
 #    the Mac's line becomes every Apple system's.
