@@ -47,6 +47,9 @@ jobs:
 
       - name: Build Horizon as a static library (optimised, no LTO)
         working-directory: hz
+        env:
+          # C parts (ring, mimalloc) otherwise target the SDK's newest iOS.
+          IPHONEOS_DEPLOYMENT_TARGET: "16.0"
         run: |
           set -o pipefail
           cargo rustc -p cryoxide-horizon --profile fast --target aarch64-apple-ios \
