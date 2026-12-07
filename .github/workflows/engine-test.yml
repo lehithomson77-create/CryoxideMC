@@ -1,7 +1,7 @@
-# Builds the Horizon test app: Horizon's game, patched by horizon/apply.sh,
-# as a static library inside a tiny iPhone app, published as a pre-release IPA
-# ("CryoxideMC Test", its own bundle ID, so it installs beside CryoxideMC).
-name: Horizon test app
+# Builds CryoxideMC Test: the new engine (Horizon's code, patched by
+# horizon/apply.sh) as a static library inside a tiny iPhone app, published as a
+# pre-release IPA with its own bundle ID, so it installs beside CryoxideMC.
+name: Engine test app
 
 on:
   push:
@@ -45,7 +45,7 @@ jobs:
           workspaces: hz
           key: horizon-ios-fast
 
-      - name: Build Horizon as a static library (optimised, no LTO)
+      - name: Build the engine as a static library (optimised, no LTO)
         working-directory: hz
         env:
           # C parts (ring, mimalloc) otherwise target the SDK's newest iOS.
@@ -73,33 +73,41 @@ jobs:
         run: |
           set -o pipefail
           xcodegen generate
-          xcodebuild -project HorizonTest.xcodeproj -scheme HorizonTest -configuration Release \
+          xcodebuild -project CryoxideTest.xcodeproj -scheme CryoxideTest -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee ../../xcode.log | grep -E "error:|ld: |Undefined symbols|BUILD (SUCCEEDED|FAILED)" || true
-          test -d build/Build/Products/Release-iphoneos/HorizonTest.app
+          test -d build/Build/Products/Release-iphoneos/CryoxideTest.app
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/HorizonTest.app Payload/
-          zip -qry ../../CryoxideMC-Horizon-Test.ipa Payload
-          ls -lh ../../CryoxideMC-Horizon-Test.ipa
+          cp -R build/Build/Products/Release-iphoneos/CryoxideTest.app Payload/
+          zip -qry ../../CryoxideMC-Test.ipa Payload
+          ls -lh ../../CryoxideMC-Test.ipa
 
       - name: Publish a pre-release with the IPA
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="horizon-test-${{ github.run_number }}"
-          gh release create "$tag" CryoxideMC-Horizon-Test.ipa \
+          tag="test-${{ github.run_number }}"
+          gh release create "$tag" CryoxideMC-Test.ipa \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "CryoxideMC Horizon test ${{ github.run_number }}" \
+            --title "CryoxideMC test ${{ github.run_number }}" \
             --prerelease \
-            --notes "Experimental: Horizon's game on iPhone, nothing else yet. Installs as \"CryoxideMC Test\" beside CryoxideMC. Copy the prepared 26.3 folder from your PC into its folder in the Files app, then open it. No touch controls yet: use a controller or keyboard. Not an official Minecraft product."
+            --notes "Experimental: the new engine on iPhone, nothing else yet. Installs as \"CryoxideMC Test\" beside CryoxideMC. Copy the prepared 26.3 folder from your PC into its folder in the Files app, then open it. No touch controls yet: use a controller or keyboard. Not an official Minecraft product."
+
+      - name: Remove older test releases named after the engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for tag in $(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | grep '^horizon-test-' || true); do
+            gh release delete "$tag" --repo "${{ github.repository }}" --cleanup-tag --yes
+          done
 
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: horizon-test-logs
+          name: engine-test-logs
           path: |
             rust.log
             xcode.log

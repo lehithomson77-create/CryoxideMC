@@ -1,8 +1,8 @@
-// The Horizon test app: starts Horizon's game straight away.
+// CryoxideMC Test: starts the new engine's game straight away.
 //
 // Put the prepared "26.3" folder from the PC into this app's folder (Files app:
 // On My iPhone › CryoxideMC Test, or iTunes / Apple Devices file sharing on the
-// PC). Horizon's window then becomes the app: this call doesn't return.
+// PC). The game's window then becomes the app: this call doesn't return.
 import Foundation
 
 let files = FileManager.default

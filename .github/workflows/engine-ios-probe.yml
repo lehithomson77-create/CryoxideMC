@@ -1,7 +1,7 @@
 # Checks how far Horizon's game compiles for iPhone (aarch64-apple-ios), with
 # CryoxideMC's changes applied. It doesn't build the app: it lists what has to
 # change in Horizon before it can run inside CryoxideMC.
-name: Horizon iOS probe
+name: Engine iOS probe
 
 on:
   workflow_dispatch:

@@ -1,7 +1,7 @@
-# The Horizon test app: Horizon's game on iPhone, nothing else, to see what runs.
-# CI (horizon-ios-test.yml) builds libcryoxide_horizon.a into rust-out/ and writes
+# CryoxideMC Test: the new engine on iPhone, nothing else, to see what runs.
+# CI (engine-test.yml) builds libcryoxide_horizon.a into rust-out/ and writes
 # Libs.xcconfig with the system libraries it needs, then runs xcodegen here.
-name: HorizonTest
+name: CryoxideTest
 options:
   bundleIdPrefix: com.froststudios
   deploymentTarget:
@@ -12,7 +12,7 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: ""
 targets:
-  HorizonTest:
+  CryoxideTest:
     type: application
     platform: iOS
     sources:
@@ -41,11 +41,11 @@ targets:
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:
-        PRODUCT_NAME: HorizonTest
-        PRODUCT_BUNDLE_IDENTIFIER: com.froststudios.cryoxidemc.horizontest
+        PRODUCT_NAME: CryoxideTest
+        PRODUCT_BUNDLE_IDENTIFIER: com.froststudios.cryoxidemc.test
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/HorizonTest-Bridging-Header.h
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/CryoxideTest-Bridging-Header.h
         LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/rust-out
         ARCHS: arm64
         CODE_SIGN_STYLE: Automatic
