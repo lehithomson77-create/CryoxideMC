@@ -16,6 +16,22 @@ file format 5). CI checks it out and applies the changes below.
 
 1. The title screen's version line reads `CryoxideMC 26.3 (Rust)` instead of
    `Horizon 26.3 (Rust)`.
+2. iPhone is handled like Android where Horizon already has an Android path:
+   no system clipboard crate, none of winit's desktop keyboard extensions.
+3. Apple gates (`target_vendor = "apple"`) instead of Mac-only ones for HDR
+   metadata and the renderer's Vulkan-only device setup.
+4. No OpenGL fallback on Apple systems (Metal only).
+5. The Xbox controller's Bluetooth output helpers (hidapi) are left out on iPhone.
+
+## Status
+
+- 7 Dec 2026: `horizon-client` (the plain game) type-checks for
+  `aarch64-apple-ios` with these changes (the "Horizon iOS probe" workflow).
+- Next: a static library CryoxideMC links, with Horizon's winit app as the
+  app's main loop and the SwiftUI launcher shown over it; no subprocesses
+  (iOS can't start them); game and prepared files in the app's Documents;
+  sign-in tokens passed from the app; touch controls mapped onto Horizon's
+  input.
 
 Each change keeps Horizon's licence; changed Horizon files stay LGPL and their
 changes are published here.
