@@ -1,5 +1,5 @@
-# Builds CryoxideMC Test: the new engine (Horizon's code, patched by
-# horizon/apply.sh) as a static library inside a tiny iPhone app, published as a
+# Builds CryoxideMC Test: CryoxideMC's launcher over the new engine (Horizon's code,
+# patched by horizon/apply.sh), one static library with oxide-core, published as a
 # pre-release IPA with its own bundle ID, so it installs beside CryoxideMC.
 name: Engine test app
 
@@ -58,28 +58,37 @@ jobs:
 
       - name: Link settings for Xcode
         run: |
-          mkdir -p horizon/test-app/rust-out
-          cp hz/target/aarch64-apple-ios/fast/libcryoxide_horizon.a horizon/test-app/rust-out/
+          mkdir -p horizon/app/rust-out
+          cp hz/target/aarch64-apple-ios/fast/libcryoxide_horizon.a horizon/app/rust-out/
           libs=$(grep -o 'native-static-libs: .*' rust.log | tail -1 | sed 's/native-static-libs: //')
           echo "System libraries: $libs"
-          echo "OTHER_LDFLAGS = -lcryoxide_horizon $libs" > horizon/test-app/Libs.xcconfig
-          cat horizon/test-app/Libs.xcconfig
+          echo "OTHER_LDFLAGS = -ObjC -lcryoxide_horizon $libs" > horizon/app/Libs.xcconfig
+          cat horizon/app/Libs.xcconfig
+
+      - name: Licences for Settings › Licences
+        run: |
+          cp hz/LICENSE OxideMC/Licenses/Engine-LGPL-3.0.txt
+          cp hz/LICENSES/GPL-3.0.txt OxideMC/Licenses/Engine-GPL-3.0.txt
+          cp hz/LICENSES/MIT.txt OxideMC/Licenses/Engine-MIT.txt
+          cp hz/THIRD_PARTY_NOTICES.md OxideMC/Licenses/Engine-notices.txt
+          cargo fetch
+          python3 scripts/third_party_licences.py > OxideMC/Licenses/third-party.txt
 
       - name: Install XcodeGen
         run: brew install xcodegen
 
       - name: Build the app (unsigned)
-        working-directory: horizon/test-app
+        working-directory: horizon/app
         run: |
           set -o pipefail
           xcodegen generate
-          xcodebuild -project CryoxideTest.xcodeproj -scheme CryoxideTest -configuration Release \
+          xcodebuild -project CryoxideEngine.xcodeproj -scheme CryoxideEngine -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee ../../xcode.log | grep -E "error:|ld: |Undefined symbols|BUILD (SUCCEEDED|FAILED)" || true
-          test -d build/Build/Products/Release-iphoneos/CryoxideTest.app
+          test -d build/Build/Products/Release-iphoneos/CryoxideEngine.app
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/CryoxideTest.app Payload/
+          cp -R build/Build/Products/Release-iphoneos/CryoxideEngine.app Payload/
           zip -qry ../../CryoxideMC-Test.ipa Payload
           ls -lh ../../CryoxideMC-Test.ipa
 
@@ -93,7 +102,7 @@ jobs:
             --target "${{ github.sha }}" \
             --title "CryoxideMC test ${{ github.run_number }}" \
             --prerelease \
-            --notes "Experimental: the new engine on iPhone, nothing else yet. Installs as \"CryoxideMC Test\" beside CryoxideMC. Copy the prepared 26.3 folder from your PC into its folder in the Files app, then open it. No touch controls yet: use a controller or keyboard. Not an official Minecraft product."
+            --notes "Experimental: CryoxideMC's launcher over the new engine. Installs as \"CryoxideMC Test\" beside CryoxideMC. On first start it asks for the 26.3 folder prepared on your PC. Taps work the menus; in-game touch controls are still to come (use a controller or keyboard to play). Not an official Minecraft product."
 
       - name: Remove older test releases named after the engine
         env:

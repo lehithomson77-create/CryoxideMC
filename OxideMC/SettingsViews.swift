@@ -377,6 +377,19 @@ struct LicencesPage: View {
             } footer: {
                 Text("© 2026 Frost Studios.")
             }
+            #if HORIZON_ENGINE
+            Section {
+                Text("The game engine is Horizon, a Rust rewrite of Minecraft: Java Edition, under the GNU Lesser General Public License, version 3 or later. Parts of it are under the MIT licence. CryoxideMC's changes to it are published with its source.")
+                Link("Engine source", destination: URL(string: "https://github.com/lehithomson77-create/OxideMC/tree/horizon-src")!)
+                Link("CryoxideMC's changes to the engine", destination: URL(string: "https://github.com/lehithomson77-create/OxideMC/tree/horizon-port/horizon")!)
+                NavigationLink("GNU Lesser General Public License v3") { TextFilePage(title: "GNU LGPL v3", file: "Engine-LGPL-3.0") }
+                NavigationLink("GNU General Public License v3") { TextFilePage(title: "GNU GPL v3", file: "Engine-GPL-3.0") }
+                NavigationLink("MIT licence") { TextFilePage(title: "MIT licence", file: "Engine-MIT") }
+                NavigationLink("The engine's third-party notices") { TextFilePage(title: "Third-party notices", file: "Engine-notices") }
+            } header: {
+                Text("Game engine")
+            }
+            #endif
             Section {
                 if Bundle.main.url(forResource: "third-party", withExtension: "txt") != nil {
                     NavigationLink("Rust libraries") { TextFilePage(title: "Rust libraries", file: "third-party") }

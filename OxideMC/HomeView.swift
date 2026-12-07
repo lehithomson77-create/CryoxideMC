@@ -69,11 +69,11 @@ struct HomeView: View {
             NewWorldSheet { name, seed, survival in
                 activeServer = Server(name: name, address: "Singleplayer")
                 engine.playSingleplayer(name: name, seed: seed, survival: survival)
-                inChat = true
+                startGame()
             }
         }
         .sheet(isPresented: $pickingSkin) { SkinSheet() }
-        .fileImporter(isPresented: $importingWorld, allowedContentTypes: [.item]) { result in
+        .fileImporter(isPresented: $importingWorld, allowedContentTypes: [.folder, .item]) { result in
             if case .success(let url) = result {
                 importError = engine.importWorld(from: url)
             }
@@ -129,7 +129,7 @@ struct HomeView: View {
                     Button {
                         activeServer = Server(name: world.name, address: "Singleplayer")
                         engine.playSingleplayer(name: world.name, seed: nil)
-                        inChat = true
+                        startGame()
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: world.survival ? "heart.fill" : "cube.fill")
@@ -138,7 +138,7 @@ struct HomeView: View {
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(world.name).font(.headline).foregroundStyle(.primary)
-                                Text("\(world.survival ? "Survival" : "Creative") · seed \(world.seed)").font(.subheadline).foregroundStyle(.secondary)
+                                Text(world.seed.isEmpty ? (world.survival ? "Survival" : "Creative") : "\(world.survival ? "Survival" : "Creative") · seed \(world.seed)").font(.subheadline).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(.orange).accessibilityHidden(true)
@@ -160,7 +160,7 @@ struct HomeView: View {
             } header: {
                 Text("Singleplayer")
             } footer: {
-                Text("Worlds on this device, saved as you play. They're in the Files app (On My iPhone › CryoxideMC › Worlds) and in your device backups. Swipe right on a world to save a copy anywhere.")
+                Text(Self.worldsFooter)
             }
             Section {
                 EmptyView()
@@ -232,6 +232,20 @@ struct HomeView: View {
         .padding(.vertical, 4)
     }
 
+    #if HORIZON_ENGINE
+    private static let worldsFooter = "Java Edition worlds, saved as you play, in the Files app (game › saves) and your device backups. Import a world folder from your PC, or swipe right on a world to save a copy."
+    #else
+    private static let worldsFooter = "Worlds on this device, saved as you play. They're in the Files app (On My iPhone › CryoxideMC › Worlds) and in your device backups. Swipe right on a world to save a copy anywhere."
+    #endif
+
+    /// Shows the game. In the new-engine build the game is already behind the launcher,
+    /// which hides itself when the world or server opens.
+    private func startGame() {
+        #if !HORIZON_ENGINE
+        inChat = true
+        #endif
+    }
+
     private func shareWorld(_ name: String) {
         if let url = engine.exportWorld(name) {
             sharing = SharedFile(url: url)
@@ -298,7 +312,7 @@ struct HomeView: View {
         }
         activeServer = server
         engine.connect(to: server, offlineName: usingOffline ? offlineName : nil)
-        inChat = true
+        startGame()
     }
 
     // MARK: Account

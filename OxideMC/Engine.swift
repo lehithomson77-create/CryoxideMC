@@ -239,12 +239,19 @@ final class Engine: ObservableObject {
         friends = []
         friendsError = nil
         send(["cmd": "sign_out"])
+        #if HORIZON_ENGINE
+        cryoxide_account_changed()
+        #endif
         Keychain.set(nil, for: "refreshToken")
         UserDefaults.standard.removeObject(forKey: "playerName")
         playerName = nil
     }
 
     func connect(to server: Server, offlineName: String?) {
+        #if HORIZON_ENGINE
+        HorizonBridge.connect(address: server.address, name: offlineName ?? playerName ?? "Player")
+        return ()
+        #endif
         let (host, port) = server.hostAndPort
         lines = []
         status = "Connecting…"
@@ -268,7 +275,13 @@ final class Engine: ObservableObject {
         send(cmd)
     }
 
-    func listWorlds() { send(["cmd": "list_worlds"]) }
+    func listWorlds() {
+        #if HORIZON_ENGINE
+        worlds = HorizonBridge.worlds()
+        #else
+        send(["cmd": "list_worlds"])
+        #endif
+    }
 
     func refreshFriends() {
         friendsLoading = true
@@ -291,10 +304,21 @@ final class Engine: ObservableObject {
         send(["cmd": "ping_server", "address": server.address, "host": host, "port": Int(port)])
     }
 
-    func deleteWorld(_ name: String) { send(["cmd": "delete_world", "name": name]) }
+    func deleteWorld(_ name: String) {
+        #if HORIZON_ENGINE
+        HorizonBridge.deleteWorld(name)
+        listWorlds()
+        #else
+        send(["cmd": "delete_world", "name": name])
+        #endif
+    }
 
     /// Opens (or creates) a singleplayer world.
     func playSingleplayer(name: String, seed: String?, survival: Bool = false) {
+        #if HORIZON_ENGINE
+        HorizonBridge.play(world: name, seed: seed, survival: survival)
+        return ()
+        #endif
         lines = []
         status = "Creating the world…"
         isSingleplayer = true
@@ -351,6 +375,9 @@ final class Engine: ObservableObject {
 
     /// A copy of a world as one file to share or keep (.oxideworld).
     func exportWorld(_ name: String) -> URL? {
+        #if HORIZON_ENGINE
+        return HorizonBridge.exportWorld(name)
+        #endif
         let source = Engine.worldsFolder.appendingPathComponent(name, isDirectory: true).appendingPathComponent("world.txt")
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).oxideworld")
         try? FileManager.default.removeItem(at: out)
@@ -364,6 +391,11 @@ final class Engine: ObservableObject {
 
     /// Brings in a world file (from Files, AirDrop…). Returns an error message.
     func importWorld(from url: URL) -> String? {
+        #if HORIZON_ENGINE
+        let problem = HorizonBridge.importWorld(from: url)
+        listWorlds()
+        return problem
+        #endif
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let text = try? String(contentsOf: url, encoding: .utf8), text.hasPrefix("seed ") || text.contains("\nseed ") else {
@@ -495,6 +527,9 @@ final class Engine: ObservableObject {
             UserDefaults.standard.set(playerName, forKey: "playerName")
             let refresh = text("refresh_token")
             if !refresh.isEmpty { Keychain.set(refresh, for: "refreshToken") }
+            #if HORIZON_ENGINE
+            cryoxide_account_changed()
+            #endif
         case "auth_error":
             signingIn = false
             authCode = nil

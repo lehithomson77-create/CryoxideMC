@@ -252,6 +252,15 @@ pub(crate) fn settings() -> Settings {
 
 static EVENTS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static ACCOUNT: Mutex<Option<auth::Account>> = Mutex::new(None);
+
+/// The signed-in account (player name, UUID, Minecraft access token), for the new
+/// engine, which joins servers with it. None when signed out.
+pub fn account_session() -> Option<(String, u128, String)> {
+    let account = ACCOUNT.lock().ok()?;
+    account
+        .as_ref()
+        .map(|a| (a.name.clone(), a.uuid, a.access_token.clone()))
+}
 static CONNECTION: Mutex<Option<(u64, session::Handle)>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static GAME: Mutex<Option<Arc<game::Game>>> = Mutex::new(None);

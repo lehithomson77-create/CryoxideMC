@@ -1,22 +1,37 @@
-# CryoxideMC Test: the new engine on iPhone, nothing else, to see what runs.
-# CI (engine-test.yml) builds libcryoxide_horizon.a into rust-out/ and writes
-# Libs.xcconfig with the system libraries it needs, then runs xcodegen here.
-name: CryoxideTest
+# CryoxideMC with the new engine: the app's launcher (../../OxideMC) over the game
+# engine (Horizon, patched by horizon/apply.sh), built as one static library with
+# CryoxideMC's own oxide-core. CI (engine-test.yml) builds libcryoxide_horizon.a into
+# rust-out/ and writes Libs.xcconfig with the system libraries it needs, then runs
+# xcodegen here.
+name: CryoxideEngine
 options:
   bundleIdPrefix: com.froststudios
   deploymentTarget:
     iOS: "16.0"
+  createIntermediateGroups: true
+packages:
+  GoogleMobileAds:
+    url: https://github.com/googleads/swift-package-manager-google-mobile-ads
+    from: 12.0.0
 settings:
   base:
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: ""
 targets:
-  CryoxideTest:
+  CryoxideEngine:
     type: application
     platform: iOS
     sources:
+      - path: ../../OxideMC
+        excludes:
+          - OxideMCApp.swift
+          - OxideMC-Bridging-Header.h
+          - Info.plist
       - path: Sources
+    dependencies:
+      - package: GoogleMobileAds
+        product: GoogleMobileAds
     configFiles:
       Debug: Libs.xcconfig
       Release: Libs.xcconfig
@@ -39,14 +54,20 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         GCSupportsControllerUserInteraction: true
         ITSAppUsesNonExemptEncryption: false
+        GADApplicationIdentifier: ca-app-pub-5008563616917380~9042628254
+        SKAdNetworkItems:
+          - SKAdNetworkIdentifier: cstr6suwn9.skadnetwork
     settings:
       base:
-        PRODUCT_NAME: CryoxideTest
+        PRODUCT_NAME: CryoxideEngine
         PRODUCT_BUNDLE_IDENTIFIER: com.froststudios.cryoxidemc.test
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/CryoxideTest-Bridging-Header.h
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) HORIZON_ENGINE
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Cryoxide-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/../../OxideMC
         LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/rust-out
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ARCHS: arm64
         CODE_SIGN_STYLE: Automatic
         ENABLE_USER_SCRIPT_SANDBOXING: NO

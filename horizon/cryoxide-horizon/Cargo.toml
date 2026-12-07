@@ -3,7 +3,7 @@ name = "cryoxide-horizon"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
-description = "CryoxideMC's door into Horizon: starts the game from the iPhone app"
+description = "CryoxideMC's door into the game engine: starts it from the iPhone app and passes the launcher's requests"
 publish = false
 
 [lib]
@@ -11,3 +11,8 @@ crate-type = ["staticlib"]
 
 [dependencies]
 horizon-game = { path = "../horizon-game", default-features = false, features = ["audio", "controllers"] }
+horizon-client = { path = "../horizon-client", default-features = false }
+# CryoxideMC's own engine library: Microsoft sign-in, skins, friends and server pings for the
+# launcher. Linked into this one library so the app has a single Rust runtime.
+oxide-core = { path = "../../../oxide-core" }
+serde_json = "1"
