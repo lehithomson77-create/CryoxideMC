@@ -32,19 +32,17 @@ targets:
     info:
       path: OxideMC/Info.plist
       properties:
-        CFBundleDisplayName: OxideMC
+        CFBundleDisplayName: CryoxideMC
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        UIRequiresFullScreen: true
         ITSAppUsesNonExemptEncryption: false
         GCSupportsControllerUserInteraction: true
         UIFileSharingEnabled: true

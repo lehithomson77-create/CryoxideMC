@@ -1,24 +1,27 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// The launcher's tabs.
+enum LauncherTab: Hashable { case play, servers, friends, account }
+
 struct HomeView: View {
     @ObservedObject private var engine = Engine.shared
     @StateObject private var store = ServerStore()
     @AppStorage("offlineName") private var offlineName = ""
     @AppStorage("playOffline") private var playOffline = true
 
+    @State private var tab: LauncherTab = .play
     @State private var showingAdd = false
     @State private var editing: Server?
     @State private var activeServer: Server?
     @State private var inChat = false
     @State private var problem: String?
-    @State private var menuOpen = false
+    @State private var settingsOpen = false
     @State private var creatingWorld = false
     @State private var importingWorld = false
     @State private var pickingSkin = false
     @State private var importError: String?
     @State private var sharing: SharedFile?
-    @State private var page: MenuPage?
 
     private var offlineNameValid: Bool {
         let n = offlineName
@@ -27,43 +30,25 @@ struct HomeView: View {
 
     private var usingOffline: Bool { playOffline || engine.playerName == nil }
 
+    private var onlineFriends: Int { engine.friends.filter(\.online).count + engine.oxideFriends.filter(\.online).count }
+
     var body: some View {
-        List {
-            header
-            accountSection
-            singleplayerSection
-            serversSection
-            Section {
-                EmptyView()
-            } footer: {
-                Text("OxideMC · Minecraft: Java Edition \(engine.gameVersion)\nNot an official Minecraft product. Not approved by or associated with Mojang or Microsoft.")
-                    .font(.footnote)
-            }
+        TabView(selection: $tab) {
+            NavigationStack { playTab }
+                .tabItem { Label("Play", systemImage: "play.fill") }
+                .tag(LauncherTab.play)
+            NavigationStack { serversTab }
+                .tabItem { Label("Servers", systemImage: "server.rack") }
+                .tag(LauncherTab.servers)
+            NavigationStack { FriendsPage().modifier(LauncherPage(title: "Friends", settingsOpen: $settingsOpen)) }
+                .tabItem { Label("Friends", systemImage: "person.2.fill") }
+                .badge(onlineFriends)
+                .tag(LauncherTab.friends)
+            NavigationStack { accountTab }
+                .tabItem { Label("Account", systemImage: "person.crop.circle.fill") }
+                .tag(LauncherTab.account)
         }
-        .navigationTitle("OxideMC")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Button {
-                    withAnimation(.easeOut(duration: 0.2)) { menuOpen = true }
-                } label: {
-                    Label("Menu", systemImage: "line.3.horizontal")
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showingAdd = true
-                } label: {
-                    Label("Add server", systemImage: "plus")
-                }
-            }
-        }
-        .refreshable {
-            store.servers.forEach { engine.ping($0) }
-            engine.listWorlds()
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) { BottomAdBar() }
-        .overlay { SideMenu(open: $menuOpen) { page = $0 } }
-        .sheet(item: $page) { MenuPageSheet(page: $0) }
+        .sheet(isPresented: $settingsOpen) { SettingsSheet() }
         .sheet(isPresented: $showingAdd) {
             ServerEditor(server: nil) { store.servers.append($0) }
         }
@@ -77,15 +62,32 @@ struct HomeView: View {
         .sheet(item: $engine.authCode) { code in
             SignInSheet(code: code)
         }
+        .sheet(item: $sharing) { file in
+            ShareSheet(items: [file.url])
+        }
+        .sheet(isPresented: $creatingWorld) {
+            NewWorldSheet { name, seed, survival in
+                activeServer = Server(name: name, address: "Singleplayer")
+                engine.playSingleplayer(name: name, seed: seed, survival: survival)
+                inChat = true
+            }
+        }
+        .sheet(isPresented: $pickingSkin) { SkinSheet() }
+        .fileImporter(isPresented: $importingWorld, allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result {
+                importError = engine.importWorld(from: url)
+            }
+        }
         .fullScreenCover(isPresented: $inChat, onDismiss: { engine.listWorlds() }) {
             if let server = activeServer {
                 GameView(server: server)
             }
         }
+        .onAppear { engine.listWorlds() }
         .onChange(of: engine.joinRequest) { request in
             guard let request else { return }
             engine.joinRequest = nil
-            page = nil
+            settingsOpen = false
             join(request)
         }
         .alert("Invite", isPresented: Binding(get: { engine.pendingInvite != nil && !inChat }, set: { if !$0 { engine.pendingInvite = nil } })) {
@@ -97,15 +99,78 @@ struct HomeView: View {
             Text(engine.pendingInvite.map { "\($0.name) invited you to play on \($0.server)." } ?? "")
         }
         .alert("Can't join", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            if problem?.hasPrefix("Pick an offline name") == true {
+                Button("Go to Account") { tab = .account }
+            }
             Button("OK", role: .cancel) {}
         } message: {
             Text(problem ?? "")
+        }
+        .alert("Import failed", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importError ?? "")
         }
         .alert("Sign-in problem", isPresented: Binding(get: { engine.authError != nil }, set: { if !$0 { engine.authError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(engine.authError ?? "")
         }
+    }
+
+    // MARK: Play
+
+    private var playTab: some View {
+        List {
+            header
+            if engine.assetsState != "ready" { Section { texturesRow } }
+            Section {
+                ForEach(engine.worlds) { world in
+                    Button {
+                        activeServer = Server(name: world.name, address: "Singleplayer")
+                        engine.playSingleplayer(name: world.name, seed: nil)
+                        inChat = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: world.survival ? "heart.fill" : "cube.fill")
+                                .foregroundStyle(world.survival ? .red : .orange)
+                                .frame(width: 28)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(world.name).font(.headline).foregroundStyle(.primary)
+                                Text("\(world.survival ? "Survival" : "Creative") · seed \(world.seed)").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(.orange).accessibilityHidden(true)
+                        }
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) { engine.deleteWorld(world.name) } label: { Label("Delete", systemImage: "trash") }
+                    }
+                    .swipeActions(edge: .leading) {
+                        Button { shareWorld(world.name) } label: { Label("Back up", systemImage: "square.and.arrow.up") }.tint(.blue)
+                    }
+                    .contextMenu {
+                        Button { shareWorld(world.name) } label: { Label("Back up or share", systemImage: "square.and.arrow.up") }
+                        Button(role: .destructive) { engine.deleteWorld(world.name) } label: { Label("Delete", systemImage: "trash") }
+                    }
+                }
+                Button { creatingWorld = true } label: { Label("New world", systemImage: "plus.square.on.square") }
+                Button { importingWorld = true } label: { Label("Import a world", systemImage: "square.and.arrow.down") }
+            } header: {
+                Text("Singleplayer")
+            } footer: {
+                Text("Worlds on this device, saved as you play. They're in the Files app (On My iPhone › CryoxideMC › Worlds) and in your device backups. Swipe right on a world to save a copy anywhere.")
+            }
+            Section {
+                EmptyView()
+            } footer: {
+                Text("CryoxideMC · Minecraft: Java Edition \(engine.gameVersion) · by Frost Studios\nNot an official Minecraft product. Not approved by or associated with Mojang or Microsoft.")
+                    .font(.footnote)
+            }
+        }
+        .refreshable { engine.listWorlds() }
+        .modifier(LauncherPage(title: "Play", settingsOpen: $settingsOpen))
     }
 
     /// Where the game's own textures are up to (they download after the
@@ -127,9 +192,11 @@ struct HomeView: View {
                 .foregroundStyle(.orange)
         default:
             if engine.playerName == nil {
-                Text("Sign in once to get Minecraft's textures. Until then, blocks are drawn in plain colours.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Button { tab = .account } label: {
+                    Text("Sign in once to get Minecraft's textures. Until then, blocks are drawn in plain colours.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -138,29 +205,15 @@ struct HomeView: View {
         HStack(spacing: 14) {
             Image("Gear").resizable().interpolation(.none).frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: 2) {
-                Text("OxideMC").font(.title2.bold())
+                Text("CryoxideMC").font(.title2.bold())
                 Text("Minecraft: Java Edition \(engine.gameVersion)").font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
-            if !engine.friends.isEmpty {
-                let online = engine.friends.filter(\.online).count
-                Button { page = .friends } label: {
-                    Label("\(online)", systemImage: "person.2.fill")
+            Button { tab = .account } label: {
+                HStack(spacing: 8) {
+                    Text(engine.playerName ?? (offlineNameValid ? offlineName : "Sign in"))
                         .font(.subheadline.bold())
-                        .foregroundStyle(online > 0 ? .green : .secondary)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("\(online) friends online")
-            }
-        }
-        .listRowBackground(Color.clear)
-        .padding(.vertical, 4)
-    }
-
-    private var accountSection: some View {
-        Section("Account") {
-            if let name = engine.playerName {
-                HStack(spacing: 12) {
+                        .foregroundStyle(.primary)
                     Group {
                         if let head = engine.head {
                             Image(uiImage: head).interpolation(.none).resizable()
@@ -168,98 +221,15 @@ struct HomeView: View {
                             Image(systemName: "person.crop.square.fill").resizable().foregroundStyle(.orange)
                         }
                     }
-                    .frame(width: 44, height: 44)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(name).font(.headline)
-                        Text("Microsoft account").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Sign out", role: .destructive) { engine.signOut() }
-                        .buttonStyle(.borderless)
-                }
-                Button { pickingSkin = true } label: { Label("Change skin", systemImage: "tshirt") }
-                    .sheet(isPresented: $pickingSkin) { SkinSheet() }
-                Toggle("Play offline instead", isOn: $playOffline)
-            } else {
-                Button {
-                    engine.signIn()
-                } label: {
-                    HStack {
-                        Label("Sign in with Microsoft", systemImage: "person.badge.key")
-                        if engine.signingIn {
-                            Spacer()
-                            ProgressView()
-                        }
-                    }
-                }
-                .disabled(engine.signingIn)
-            }
-            texturesRow
-            if usingOffline {
-                TextField("Offline name (3–16 letters, numbers, _)", text: $offlineName)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Text("Offline names only work on servers with online-mode turned off.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var singleplayerSection: some View {
-        Section {
-            ForEach(engine.worlds) { world in
-                Button {
-                    activeServer = Server(name: world.name, address: "Singleplayer")
-                    engine.playSingleplayer(name: world.name, seed: nil)
-                    inChat = true
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(world.name).font(.headline).foregroundStyle(.primary)
-                        Text("\(world.survival ? "Survival" : "Creative") · seed \(world.seed)").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                .swipeActions {
-                    Button(role: .destructive) { engine.deleteWorld(world.name) } label: { Label("Delete", systemImage: "trash") }
-                }
-                .swipeActions(edge: .leading) {
-                    Button { shareWorld(world.name) } label: { Label("Back up", systemImage: "square.and.arrow.up") }.tint(.blue)
-                }
-                .contextMenu {
-                    Button { shareWorld(world.name) } label: { Label("Back up or share", systemImage: "square.and.arrow.up") }
-                    Button(role: .destructive) { engine.deleteWorld(world.name) } label: { Label("Delete", systemImage: "trash") }
+                    .frame(width: 32, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
             }
-            Button { creatingWorld = true } label: { Label("New world", systemImage: "plus.square.on.square") }
-            Button { importingWorld = true } label: { Label("Import a world", systemImage: "square.and.arrow.down") }
-        } header: {
-            Text("Singleplayer")
-        } footer: {
-            Text("Worlds on this device, saved as you play. They're in the Files app (On My iPhone › OxideMC › Worlds) and in your device backups. Swipe right on a world to save a copy anywhere.")
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Account")
         }
-        .fileImporter(isPresented: $importingWorld, allowedContentTypes: [.item]) { result in
-            if case .success(let url) = result {
-                importError = engine.importWorld(from: url)
-            }
-        }
-        .alert("Import failed", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(importError ?? "")
-        }
-        .sheet(item: $sharing) { file in
-            ShareSheet(items: [file.url])
-        }
-        .onAppear { engine.listWorlds() }
-        .sheet(isPresented: $creatingWorld) {
-            NewWorldSheet { name, seed, survival in
-                activeServer = Server(name: name, address: "Singleplayer")
-                engine.playSingleplayer(name: name, seed: seed, survival: survival)
-                inChat = true
-            }
-        }
+        .listRowBackground(Color.clear)
+        .padding(.vertical, 4)
     }
 
     private func shareWorld(_ name: String) {
@@ -268,34 +238,56 @@ struct HomeView: View {
         }
     }
 
-    private var serversSection: some View {
-        Section("Servers") {
-            if store.servers.isEmpty {
-                Text("Tap + to add a server.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(store.servers) { server in
-                Button {
-                    join(server)
-                } label: {
-                    ServerRow(server: server, status: engine.serverStatus[server.address])
+    // MARK: Servers
+
+    private var serversTab: some View {
+        List {
+            Section {
+                if store.servers.isEmpty {
+                    Button { showingAdd = true } label: { Label("Add a server", systemImage: "plus.circle.fill") }
                 }
-                .onAppear { if engine.serverStatus[server.address] == nil { engine.ping(server) } }
-                .swipeActions {
-                    Button(role: .destructive) {
-                        store.servers.removeAll { $0.id == server.id }
-                    } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
+                ForEach(store.servers) { server in
                     Button {
-                        editing = server
+                        join(server)
                     } label: {
-                        Label("Edit", systemImage: "pencil")
+                        ServerRow(server: server, status: engine.serverStatus[server.address])
                     }
-                    .tint(.orange)
+                    .onAppear { if engine.serverStatus[server.address] == nil { engine.ping(server) } }
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            store.servers.removeAll { $0.id == server.id }
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                        Button {
+                            editing = server
+                        } label: {
+                            Label("Edit", systemImage: "pencil")
+                        }
+                        .tint(.orange)
+                    }
+                    .contextMenu {
+                        Button { editing = server } label: { Label("Edit", systemImage: "pencil") }
+                        Button(role: .destructive) { store.servers.removeAll { $0.id == server.id } } label: { Label("Delete", systemImage: "trash") }
+                    }
+                }
+                .onMove { store.servers.move(fromOffsets: $0, toOffset: $1) }
+            } footer: {
+                if usingOffline {
+                    Text(offlineNameValid
+                         ? "Joining as \(offlineName) (offline). Offline names only work on servers with online-mode turned off. Sign in on the Account tab for other servers."
+                         : "Pick an offline name or sign in with Microsoft on the Account tab before joining.")
+                } else if let name = engine.playerName {
+                    Text("Joining as \(name). Java Edition servers running Minecraft \(engine.gameVersion).")
                 }
             }
-            .onMove { store.servers.move(fromOffsets: $0, toOffset: $1) }
+        }
+        .refreshable { store.servers.forEach { engine.ping($0) } }
+        .modifier(LauncherPage(title: "Servers", settingsOpen: $settingsOpen))
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showingAdd = true } label: { Label("Add server", systemImage: "plus") }
+            }
         }
     }
 
@@ -307,6 +299,104 @@ struct HomeView: View {
         activeServer = server
         engine.connect(to: server, offlineName: usingOffline ? offlineName : nil)
         inChat = true
+    }
+
+    // MARK: Account
+
+    private var accountTab: some View {
+        List {
+            Section {
+                if let name = engine.playerName {
+                    HStack(spacing: 14) {
+                        Group {
+                            if let head = engine.head {
+                                Image(uiImage: head).interpolation(.none).resizable()
+                            } else {
+                                Image(systemName: "person.crop.square.fill").resizable().foregroundStyle(.orange)
+                            }
+                        }
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name).font(.title3.bold())
+                            Text("Microsoft account").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Sign out", role: .destructive) { engine.signOut() }
+                            .buttonStyle(.bordered)
+                    }
+                    .padding(.vertical, 4)
+                } else {
+                    Button {
+                        engine.signIn()
+                    } label: {
+                        HStack {
+                            Label("Sign in with Microsoft", systemImage: "person.badge.key")
+                            if engine.signingIn {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(engine.signingIn)
+                }
+                texturesRow
+            } header: {
+                Text("Microsoft account")
+            } footer: {
+                if engine.playerName == nil {
+                    Text("Use the Microsoft account that owns Minecraft: Java Edition. You sign in on Microsoft's own page.")
+                }
+            }
+
+            if engine.playerName != nil {
+                Section {
+                    Button { pickingSkin = true } label: { Label("Change skin", systemImage: "tshirt.fill") }
+                } header: {
+                    Text("Skin")
+                } footer: {
+                    Text("Your skin changes everywhere you play Java Edition.")
+                }
+            }
+
+            Section {
+                if engine.playerName != nil {
+                    Toggle("Play offline instead", isOn: $playOffline)
+                }
+                if usingOffline {
+                    TextField("Offline name (3–16 letters, numbers, _)", text: $offlineName)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if !offlineName.isEmpty && !offlineNameValid {
+                        Text("Use 3–16 letters, numbers or underscores.").font(.caption).foregroundStyle(.red)
+                    }
+                }
+            } header: {
+                Text("Offline")
+            } footer: {
+                Text("Offline names only work on servers with online-mode turned off. Singleplayer works either way.")
+            }
+        }
+        .modifier(LauncherPage(title: "Account", settingsOpen: $settingsOpen))
+    }
+}
+
+/// Every launcher tab: its title, the gear button for settings, and the ad bar.
+struct LauncherPage: ViewModifier {
+    let title: String
+    @Binding var settingsOpen: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { settingsOpen = true } label: { Label("Settings", systemImage: "gearshape.fill") }
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { BottomAdBar() }
     }
 }
 

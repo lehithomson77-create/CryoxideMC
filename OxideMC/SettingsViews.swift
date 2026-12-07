@@ -1,87 +1,5 @@
 import SwiftUI
 
-enum MenuPage: String, Identifiable, CaseIterable {
-    case friends, settings, controls, mods, about
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .friends: return "Friends"
-        case .settings: return "Settings"
-        case .controls: return "Controls"
-        case .mods: return "Mods"
-        case .about: return "About"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .friends: return "person.2.fill"
-        case .settings: return "gearshape.fill"
-        case .controls: return "gamecontroller.fill"
-        case .mods: return "puzzlepiece.extension.fill"
-        case .about: return "info.circle.fill"
-        }
-    }
-}
-
-/// The launcher's side menu (☰, top left).
-struct SideMenu: View {
-    @Binding var open: Bool
-    var choose: (MenuPage) -> Void
-
-    var body: some View {
-        ZStack(alignment: .leading) {
-            if open {
-                Color.black.opacity(0.35)
-                    .ignoresSafeArea()
-                    .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { open = false } }
-                    .transition(.opacity)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 10) {
-                        Image("Gear")
-                            .resizable()
-                            .interpolation(.none)
-                            .frame(width: 36, height: 36)
-                        Text("OxideMC").font(.title2.bold())
-                    }
-                    .padding(.bottom, 16)
-                    ForEach(MenuPage.allCases) { page in
-                        Button {
-                            withAnimation(.easeOut(duration: 0.2)) { open = false }
-                            choose(page)
-                        } label: {
-                            HStack {
-                                Label(page.title, systemImage: page.symbol)
-                                if page == .mods {
-                                    Text("Experimental")
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(Color.orange.opacity(0.25)))
-                                        .foregroundStyle(.orange)
-                                }
-                                Spacer()
-                            }
-                            .font(.body.weight(.medium))
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Spacer()
-                    Text("Frost Studios").font(.footnote).foregroundStyle(.secondary)
-                }
-                .padding(24)
-                .frame(width: 280)
-                .frame(maxHeight: .infinity)
-                .background(.regularMaterial)
-                .transition(.move(edge: .leading))
-            }
-        }
-    }
-}
-
 /// Xbox friends: who's online and what they're doing; add by gamertag.
 struct FriendsPage: View {
     @ObservedObject private var engine = Engine.shared
@@ -130,7 +48,7 @@ struct FriendsPage: View {
             ToolbarItem(placement: .primaryAction) {
                 if engine.friendsServiceOn {
                     Menu {
-                        Button { addingOxide = true } label: { Label("By Minecraft name (OxideMC)", systemImage: "cube") }
+                        Button { addingOxide = true } label: { Label("By Minecraft name (CryoxideMC)", systemImage: "cube") }
                         Button { adding = true } label: { Label("By Xbox gamertag", systemImage: "gamecontroller") }
                     } label: { Label("Add friend", systemImage: "person.badge.plus") }
                     .disabled(engine.playerName == nil)
@@ -140,7 +58,7 @@ struct FriendsPage: View {
                 }
             }
         }
-        .alert("Add an OxideMC friend", isPresented: $addingOxide) {
+        .alert("Add a CryoxideMC friend", isPresented: $addingOxide) {
             TextField("Minecraft name", text: $minecraftName)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -150,7 +68,7 @@ struct FriendsPage: View {
             }
             Button("Cancel", role: .cancel) { minecraftName = "" }
         } message: {
-            Text("They'll get a friend request next time they open OxideMC.")
+            Text("They'll get a friend request next time they open CryoxideMC.")
         }
         .alert("Friends", isPresented: Binding(get: { engine.oxideFriendsMessage != nil }, set: { if !$0 { engine.oxideFriendsMessage = nil } })) {
             Button("OK", role: .cancel) {}
@@ -204,9 +122,9 @@ struct FriendsPage: View {
                 }
             }
         }
-        Section("OxideMC friends") {
+        Section("CryoxideMC friends") {
             if engine.oxideFriends.isEmpty {
-                Text("No OxideMC friends yet. Tap + to add someone by their Minecraft name.").foregroundStyle(.secondary)
+                Text("No CryoxideMC friends yet. Tap + to add someone by their Minecraft name.").foregroundStyle(.secondary)
             }
             ForEach(engine.oxideFriends) { f in
                 HStack(spacing: 12) {
@@ -309,13 +227,13 @@ struct SettingsPage: View {
                 } header: {
                     Text("Friends")
                 } footer: {
-                    Text("OxideMC friends see the server you're on and can join you. Servers on your home network are never shared.")
+                    Text("CryoxideMC friends see the server you're on and can join you. Servers on your home network are never shared.")
                 }
             }
         }
         .onChange(of: fov) { _ in Engine.shared.pushSettings() }
         .onChange(of: renderDistance) { _ in Engine.shared.pushSettings() }
-        .navigationTitle("Settings")
+        .navigationTitle("Game")
     }
 }
 
@@ -363,48 +281,141 @@ struct ModsPage: View {
 
 struct AboutPage: View {
     @ObservedObject private var engine = Engine.shared
+    @State private var taps = 0
+    @AppStorage("adCheckShown") private var adCheckShown = false
 
     var body: some View {
         List {
             Section {
                 HStack(spacing: 14) {
                     Image("Gear").resizable().interpolation(.none).frame(width: 64, height: 64)
+                        .onTapGesture {
+                            taps += 1
+                            if taps >= 5 { adCheckShown = true }
+                        }
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading) {
-                        Text("OxideMC").font(.title2.bold())
+                        Text("CryoxideMC").font(.title2.bold())
                         Text("Minecraft: Java Edition \(engine.gameVersion)").foregroundStyle(.secondary)
                         Text("by Frost Studios").foregroundStyle(.secondary)
+                        Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
             Section {
-                Text("OxideMC is a Minecraft: Java Edition client written from scratch in Rust. It needs no JIT and no Java. Textures and models are downloaded from Mojang after you sign in with the Microsoft account that owns the game.")
+                Text("CryoxideMC is a Minecraft: Java Edition client written in Rust. It needs no JIT and no Java. Textures and models are downloaded from Mojang after you sign in with the Microsoft account that owns the game.")
                 Text("Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.")
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+            if adCheckShown {
+                AdCheckSection()
+                Section { Button("Hide the ad check") { adCheckShown = false; taps = 0 } }
             }
         }
         .navigationTitle("About")
     }
 }
 
-/// A side-menu page in its own sheet.
-struct MenuPageSheet: View {
-    let page: MenuPage
+/// The gear button's sheet: game settings, controls, mods, about and licences.
+struct SettingsSheet: View {
+    @ObservedObject private var engine = Engine.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            Group {
-                switch page {
-                case .friends: FriendsPage()
-                case .settings: SettingsPage()
-                case .controls: ControlsPage()
-                case .mods: ModsPage()
-                case .about: AboutPage()
+            List {
+                Section {
+                    NavigationLink { SettingsPage() } label: { Label("Game", systemImage: "slider.horizontal.3") }
+                    NavigationLink { ControlsPage() } label: { Label("Controls", systemImage: "gamecontroller.fill") }
+                    NavigationLink { ModsPage() } label: {
+                        HStack {
+                            Label("Mods", systemImage: "puzzlepiece.extension.fill")
+                            Spacer()
+                            Text("Experimental")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.orange.opacity(0.25)))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+                Section {
+                    NavigationLink { AboutPage() } label: { Label("About", systemImage: "info.circle.fill") }
+                    NavigationLink { LicencesPage() } label: { Label("Licences", systemImage: "doc.text.fill") }
+                    Link(destination: URL(string: "https://froststudios.org/privacy.html")!) {
+                        Label("Privacy policy", systemImage: "hand.raised.fill")
+                    }
+                    Link(destination: URL(string: "mailto:support@froststudios.org")!) {
+                        Label("Get help", systemImage: "envelope.fill")
+                    }
+                } footer: {
+                    Text("CryoxideMC by Frost Studios · froststudios.org")
                 }
             }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+    }
+}
+
+/// Licences: CryoxideMC's own (GNU AGPL) and the software it's built from.
+struct LicencesPage: View {
+    var body: some View {
+        List {
+            Section {
+                Text("CryoxideMC is free software: you can share and change it under the GNU Affero General Public License, version 3 or (at your option) any later version. It comes with no warranty.")
+                Link("Source code on GitHub", destination: URL(string: "https://github.com/lehithomson77-create/OxideMC")!)
+                NavigationLink("GNU Affero General Public License v3") { TextFilePage(title: "GNU AGPL v3", file: "AGPL-3.0") }
+                NavigationLink("Extra permission (section 7)") { TextFilePage(title: "Extra permission", file: "AGPL-exception") }
+            } header: {
+                Text("CryoxideMC")
+            } footer: {
+                Text("© 2026 Frost Studios.")
+            }
+            Section {
+                if Bundle.main.url(forResource: "third-party", withExtension: "txt") != nil {
+                    NavigationLink("Rust libraries") { TextFilePage(title: "Rust libraries", file: "third-party") }
+                }
+                Link("Google Mobile Ads SDK (Google's terms)", destination: URL(string: "https://developers.google.com/admob/terms")!)
+            } header: {
+                Text("Built with")
+            } footer: {
+                Text("Each library keeps its own licence; the full texts are in the list above.")
+            }
+            Section {
+                Text("Minecraft is a trademark of Mojang Synergies AB. CryoxideMC is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft. It contains none of Mojang's files: they're downloaded from Mojang for the account that owns the game.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Licences")
+    }
+}
+
+/// A licence text bundled with the app.
+struct TextFilePage: View {
+    let title: String
+    let file: String
+
+    private var text: String {
+        guard let url = Bundle.main.url(forResource: file, withExtension: "txt"),
+              let s = try? String(contentsOf: url, encoding: .utf8) else { return "This text is missing from this build." }
+        return s
+    }
+
+    var body: some View {
+        ScrollView {
+            Text(text)
+                .font(.system(.footnote, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

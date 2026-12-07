@@ -1,0 +1,27 @@
+CryoxideMC
+Copyright (C) 2026 Frost Studios
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or (at your
+option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+for more details.
+
+Additional permission under GNU AGPL version 3 section 7
+
+If you modify this Program, or any covered work, by linking or combining it
+with the Google Mobile Ads SDK (or a modified version of that library), or
+with Apple's operating system frameworks and their software development kits,
+containing parts covered by the terms of their own licences, Frost Studios
+grants you additional permission to convey the resulting work. Corresponding
+Source for a non-source form of such a combination shall include the source
+code for the parts of the Program used as well as that of the covered work,
+but need not include the source code of those libraries.
+
+This permission applies only to code whose copyright is held by Frost
+Studios. Code that others wrote and that came under its own licence (for
+example GNU LGPL or MIT) keeps that licence.

@@ -41,6 +41,12 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Collect the Rust libraries' licences for Settings › Licences
+        run: |
+          cargo fetch
+          python3 scripts/third_party_licences.py > OxideMC/Licenses/third-party.txt
+          wc -l OxideMC/Licenses/third-party.txt
+
       - name: Generate Xcode project
         run: xcodegen generate
 
@@ -66,14 +72,14 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/OxideMC.app Payload/
-          zip -qry OxideMC.ipa Payload
-          ls -lh OxideMC.ipa
+          zip -qry CryoxideMC.ipa Payload
+          ls -lh CryoxideMC.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: OxideMC-ipa
-          path: OxideMC.ipa
+          name: CryoxideMC-ipa
+          path: CryoxideMC.ipa
 
       - name: Publish a GitHub Release with the IPA
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -81,10 +87,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="build-${{ github.run_number }}"
-          gh release create "$tag" OxideMC.ipa \
+          gh release create "$tag" CryoxideMC.ipa \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "OxideMC build ${{ github.run_number }}" \
+            --title "CryoxideMC build ${{ github.run_number }}" \
             --notes "Unsigned IPA built from ${GITHUB_SHA::7}. Sign it with your sideloading tool (or run it in LiveContainer). Not an official Minecraft product." \
             --latest
 

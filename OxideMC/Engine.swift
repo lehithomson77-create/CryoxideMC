@@ -367,7 +367,7 @@ final class Engine: ObservableObject {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let text = try? String(contentsOf: url, encoding: .utf8), text.hasPrefix("seed ") || text.contains("\nseed ") else {
-            return "That isn't an OxideMC world file."
+            return "That isn't a CryoxideMC world file."
         }
         let base = url.deletingPathExtension().lastPathComponent
             .filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "_" || $0 == "-" }

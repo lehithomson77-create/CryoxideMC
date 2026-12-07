@@ -14,17 +14,26 @@ enum Config {
         microsoftClientID.isEmpty ? WebLogin.clientID : microsoftClientID
     }
 
-    /// Your OxideMC friends service (friends-service/README.md shows how to
+    /// Your CryoxideMC friends service (friends-service/README.md shows how to
     /// put it on Cloudflare for free), like
     /// "https://oxidemc-friends.yourname.workers.dev". Empty: Xbox friends only.
     static let friendsServiceURL = ""
 
-    /// Google AdMob. Release builds show your real ads; Debug builds show
-    /// Google's test ads so testing never counts as invalid clicks.
+    /// Google AdMob. Release builds show your real ads (unless the hidden ad
+    /// check turns on test ads); Debug builds always show Google's test ads so
+    /// testing never counts as invalid clicks.
     static let adMobAppID = "ca-app-pub-5008563616917380~9042628254"
-    #if DEBUG
-    static let bannerAdUnitID = "ca-app-pub-3940256099942544/2435281174" // Google's test banner
-    #else
-    static let bannerAdUnitID = "ca-app-pub-5008563616917380/9276376630"
-    #endif
+    static let testBannerAdUnitID = "ca-app-pub-3940256099942544/2435281174" // Google's test banner
+    static let realBannerAdUnitID = "ca-app-pub-5008563616917380/9276376630"
+
+    /// Read once at launch: the ad check's switch takes effect on the next launch.
+    static let useTestAds: Bool = {
+        #if DEBUG
+        return true
+        #else
+        return UserDefaults.standard.bool(forKey: "testAds")
+        #endif
+    }()
+
+    static var bannerAdUnitID: String { useTestAds ? testBannerAdUnitID : realBannerAdUnitID }
 }
