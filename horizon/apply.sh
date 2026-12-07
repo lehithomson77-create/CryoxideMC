@@ -54,4 +54,24 @@ dev="$H/crates/horizon-dualsense/src/xbox/device.rs"
 perl -0pi -e 's/\n(fn write_bluetooth\()/\n#[cfg(not(target_os = "ios"))]\n$1/g; s/\n(fn log_open\()/\n#[cfg(not(target_os = "ios"))]\n$1/' "$dev"
 [ "$(grep -c '^#\[cfg(not(target_os = "ios"))\]$' "$dev")" -ge 3 ] || { echo "apply.sh: xbox device gates not added" >&2; exit 1; }
 
+# 6. iOS gives the main thread a fixed 1 MiB stack, which no link setting
+#    changes. Horizon wants 136 MiB there only for mods (WebAssembly guests),
+#    and CryoxideMC runs none yet, so the check is skipped on iPhone.
+gs="$H/crates/horizon-guest-stack/src/lib.rs"
+grep -q 'cfg(target_os = "ios")\]' "$gs" || perl -0pi -e 's|(fn prepare\(\) -> std::io::Result<\(\)> \{\n    // Executable link settings reserve the same stack on Windows and macOS.\n)|$1    #[cfg(target_os = "ios")]\n    return Ok(());\n|' "$gs"
+grep -q 'cfg(target_os = "ios")\]' "$gs" || { echo "apply.sh: guest stack check not found" >&2; exit 1; }
+
+# 7. A process on iPhone can't be given command-line arguments, so the app puts
+#    them in CRYOXIDE_HORIZON_ARGS (separated by U+001F) and startup adds them.
+en="$H/crates/horizon-client/src/entry.rs"
+grep -q CRYOXIDE_HORIZON_ARGS "$en" || perl -0pi -e 's|(        command.args\(std::env::args_os\(\).skip\(1\)\);\n)|$1        #[cfg(target_os = "ios")]\n        if let Some(extra) = std::env::var_os("CRYOXIDE_HORIZON_ARGS") {\n            command.args(extra.to_string_lossy().split(\x27\\u{1f}\x27).filter(\|a\| !a.is_empty()));\n        }\n|' "$en"
+grep -q CRYOXIDE_HORIZON_ARGS "$en" || { echo "apply.sh: startup arguments line not found" >&2; exit 1; }
+
+# 8. CryoxideMC's own crate, the static library the app links, in the workspace.
+here=$(cd "$(dirname "$0")" && pwd)
+rm -rf "$H/crates/cryoxide-horizon"
+cp -R "$here/cryoxide-horizon" "$H/crates/cryoxide-horizon"
+grep -q '"crates/cryoxide-horizon"' "$H/Cargo.toml" || perl -0pi -e 's|members = \[\n|members = [\n    "crates/cryoxide-horizon",\n|' "$H/Cargo.toml"
+grep -q '"crates/cryoxide-horizon"' "$H/Cargo.toml" || { echo "apply.sh: couldn't add cryoxide-horizon to the workspace" >&2; exit 1; }
+
 echo "CryoxideMC changes applied to $H"

@@ -4,8 +4,6 @@
 name: Horizon iOS probe
 
 on:
-  push:
-    branches: [horizon-port]
   workflow_dispatch:
 
 jobs:

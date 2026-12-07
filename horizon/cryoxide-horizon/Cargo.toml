@@ -1,0 +1,13 @@
+[package]
+name = "cryoxide-horizon"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "CryoxideMC's door into Horizon: starts the game from the iPhone app"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+horizon-game = { path = "../horizon-game", default-features = false, features = ["audio", "controllers"] }

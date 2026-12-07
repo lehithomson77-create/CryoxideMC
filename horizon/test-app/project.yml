@@ -1,0 +1,54 @@
+# The Horizon test app: Horizon's game on iPhone, nothing else, to see what runs.
+# CI (horizon-ios-test.yml) builds libcryoxide_horizon.a into rust-out/ and writes
+# Libs.xcconfig with the system libraries it needs, then runs xcodegen here.
+name: HorizonTest
+options:
+  bundleIdPrefix: com.froststudios
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+targets:
+  HorizonTest:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    configFiles:
+      Debug: Libs.xcconfig
+      Release: Libs.xcconfig
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: CryoxideMC Test
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        GCSupportsControllerUserInteraction: true
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_NAME: HorizonTest
+        PRODUCT_BUNDLE_IDENTIFIER: com.froststudios.cryoxidemc.horizontest
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/HorizonTest-Bridging-Header.h
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/rust-out
+        ARCHS: arm64
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        DEAD_CODE_STRIPPING: YES
+    scheme: {}
