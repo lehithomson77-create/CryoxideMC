@@ -44,7 +44,7 @@ jobs:
           set -o pipefail
           cargo check -p horizon-client --target aarch64-apple-ios \
             --no-default-features --features audio,controllers \
-            --message-format short 2>&1 | tee ../check.log
+            --message-format short --keep-going 2>&1 | tee ../check.log
 
       - name: Summarise
         if: always()
