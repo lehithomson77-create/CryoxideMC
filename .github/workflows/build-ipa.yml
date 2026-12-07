@@ -76,6 +76,13 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Pick the release number (also the app's build number)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh release list --repo "${{ github.repository }}" --limit 200 --json tagName --jq '.[].tagName' | sed -n 's/^build-\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)
+          echo "BUILD_NUMBER=$(( ${last:-0} + 1 ))" >> "$GITHUB_ENV"
+
       - name: Build the app (unsigned)
         working-directory: app
         run: |
@@ -84,6 +91,7 @@ jobs:
           xcodebuild -project CryoxideMC.xcodeproj -scheme CryoxideMC -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             build 2>&1 | tee ../xcode.log | grep -E "error:|ld: |Undefined symbols|BUILD (SUCCEEDED|FAILED)" || true
           test -d build/Build/Products/Release-iphoneos/CryoxideMC.app
           mkdir -p Payload
@@ -95,13 +103,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          last=$(gh release list --repo "${{ github.repository }}" --limit 200 --json tagName --jq '.[].tagName' | sed -n 's/^build-\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)
-          tag="build-$(( ${last:-0} + 1 ))"
+          tag="build-$BUILD_NUMBER"
           gh release create "$tag" CryoxideMC.ipa \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --title "CryoxideMC $tag" \
-            --notes "Horizon (Minecraft: Java Edition 26.3 in Rust) on iPhone and iPad. Unsigned: install with a sideloading app. Copy the 26.3 folder prepared on your PC into On My iPhone > CryoxideMC with the Files app. Not an official Minecraft product."
+            --notes "Horizon (Minecraft: Java Edition 26.3 in Rust) on iPhone and iPad. Open the app, tap Start, and you're on Minecraft's title screen. Unsigned: install with a sideloading app. Copy the 26.3 folder prepared on your PC into On My iPhone > CryoxideMC with the Files app. Not an official Minecraft product."
 
       - name: Upload logs
         if: always()

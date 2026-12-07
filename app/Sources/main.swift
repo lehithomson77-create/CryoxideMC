@@ -1,6 +1,6 @@
 // CryoxideMC: starts Horizon. Horizon's own window becomes the app, with its real
-// title screen, menus and game. The only things laid over it are the account button
-// and the ad, and only on the title screen (TitleOverlay.swift).
+// title screen, menus and game. The launcher (Launcher.swift) is laid over it when
+// the app opens; Start fades it away and leaves you on Horizon's title screen.
 import Foundation
 
 let files = FileManager.default
@@ -28,6 +28,7 @@ if !files.fileExists(atPath: resources.appendingPathComponent("horizon-prepare.j
 
 // The saved Microsoft sign-in, refreshed in the background; Horizon gets it when it's back.
 Account.shared.restore()
+LauncherOverlay.showWhenReady()
 
 let arguments = ["--resources", resources.path, "--game-dir", gameDir.path, "--home", logs.path]
 exit(cryoxide_horizon_main(arguments.joined(separator: "\u{1f}")))

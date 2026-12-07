@@ -29,7 +29,7 @@ Minecraft 26.3, then copy its `26.3` folder (in
 horizon/apply.sh         CryoxideMC's changes to Horizon for iPhone (listed in horizon/README.md)
 horizon/files/           a file the changes add to Horizon
 horizon/cryoxide-horizon the static library the app links (starts Horizon, passes the account)
-app/                     the iPhone app: starts Horizon, Microsoft sign-in, the title-screen ad
+app/                     the iPhone app: starts Horizon behind a small launcher (Start, Microsoft sign-in, settings, the ad)
 docs/                    the website (froststudios.org)
 friends-service/         the friends service (Cloudflare Worker)
 ```
