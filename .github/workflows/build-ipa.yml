@@ -1,102 +1,113 @@
+# Builds CryoxideMC.ipa: Horizon (the horizon-src branch, patched for iPhone by
+# horizon/apply.sh) as a static library, inside the small app in app/, unsigned.
+# Each build on main is published as a release, build-N.
 name: Build IPA
 
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - name: Engine tests
-        run: cargo test -p oxide-core
-
   ipa:
-    needs: test
     runs-on: macos-15
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
+
+      - name: Fetch Horizon (the horizon-src branch)
+        uses: actions/checkout@v4
+        with:
+          ref: horizon-src
+          path: hz
+
+      - name: Patch Horizon for iPhone
+        run: sh horizon/apply.sh hz
 
       - name: Use the newest Xcode (the iOS 26 glass icon needs Xcode 26+)
         run: |
           X=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)
-          echo "Using $X"
           sudo xcode-select -s "$X"
           xcodebuild -version
 
-      - name: Rust iOS target
-        run: rustup target add aarch64-apple-ios
+      - name: Rust for iPhone
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          rustc --version
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ios
+          workspaces: hz
+          key: horizon-ios-fast
+
+      - name: Build Horizon as a static library (optimised, no LTO)
+        working-directory: hz
+        env:
+          # C parts (ring, mimalloc) otherwise target the SDK's newest iOS.
+          IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        run: |
+          set -o pipefail
+          cargo rustc -p cryoxide-horizon --profile fast --target aarch64-apple-ios \
+            -- --print native-static-libs 2>&1 | tee ../rust.log
+          ls -lh target/aarch64-apple-ios/fast/libcryoxide_horizon.a
+
+      - name: Link settings for Xcode
+        run: |
+          mkdir -p app/rust-out
+          cp hz/target/aarch64-apple-ios/fast/libcryoxide_horizon.a app/rust-out/
+          libs=$(grep -o 'native-static-libs: .*' rust.log | tail -1 | sed 's/native-static-libs: //')
+          echo "System libraries: $libs"
+          echo "OTHER_LDFLAGS = -ObjC -lcryoxide_horizon $libs" > app/Libs.xcconfig
+
+      - name: Licences for the app
+        run: |
+          cp hz/LICENSE app/Resources/Licenses/Engine-LGPL-3.0.txt
+          cp hz/LICENSES/GPL-3.0.txt app/Resources/Licenses/Engine-GPL-3.0.txt
+          cp hz/LICENSES/MIT.txt app/Resources/Licenses/Engine-MIT.txt
+          cp hz/THIRD_PARTY_NOTICES.md app/Resources/Licenses/Engine-notices.txt
+          (cd hz && cargo fetch && python3 ../scripts/licences.py) > app/Resources/Licenses/third-party.txt
+          wc -l app/Resources/Licenses/*.txt
 
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Collect the Rust libraries' licences for Settings › Licences
-        run: |
-          cargo fetch
-          python3 scripts/third_party_licences.py > OxideMC/Licenses/third-party.txt
-          wc -l OxideMC/Licenses/third-party.txt
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Build (unsigned)
+      - name: Build the app (unsigned)
+        working-directory: app
         run: |
           set -o pipefail
-          xcodebuild \
-            -project OxideMC.xcodeproj \
-            -scheme OxideMC \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build | tee build.log | grep -E "error:|warning:.*(Swift|icon|Icon|AppIcon)|BUILD (SUCCEEDED|FAILED)" || true
-          test -d build/Build/Products/Release-iphoneos/OxideMC.app
-
-      - name: Package IPA
-        run: |
+          xcodegen generate
+          xcodebuild -project CryoxideMC.xcodeproj -scheme CryoxideMC -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee ../xcode.log | grep -E "error:|ld: |Undefined symbols|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Build/Products/Release-iphoneos/CryoxideMC.app
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/OxideMC.app Payload/
-          zip -qry CryoxideMC.ipa Payload
-          ls -lh CryoxideMC.ipa
+          cp -R build/Build/Products/Release-iphoneos/CryoxideMC.app Payload/
+          zip -qry ../CryoxideMC.ipa Payload
+          ls -lh ../CryoxideMC.ipa
 
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: CryoxideMC-ipa
-          path: CryoxideMC.ipa
-
-      - name: Publish a GitHub Release with the IPA
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Publish a release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="build-${{ github.run_number }}"
+          last=$(gh release list --repo "${{ github.repository }}" --limit 200 --json tagName --jq '.[].tagName' | sed -n 's/^build-\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)
+          tag="build-$(( ${last:-0} + 1 ))"
           gh release create "$tag" CryoxideMC.ipa \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "CryoxideMC build ${{ github.run_number }}" \
-            --notes "Unsigned IPA built from ${GITHUB_SHA::7}. Sign it with your sideloading tool (or run it in LiveContainer). Not an official Minecraft product." \
-            --latest
+            --title "CryoxideMC $tag" \
+            --notes "Horizon (Minecraft: Java Edition 26.3 in Rust) on iPhone and iPad. Unsigned: install with a sideloading app. Copy the 26.3 folder prepared on your PC into On My iPhone > CryoxideMC with the Files app. Not an official Minecraft product."
 
-      - name: Upload build log
+      - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
-          path: build.log
+          name: build-logs
+          path: |
+            rust.log
+            xcode.log

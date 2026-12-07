@@ -69,14 +69,15 @@ grep -q CRYOXIDE_HORIZON_ARGS "$en" || perl -0pi -e 's|(        command.args\(st
 grep -q CRYOXIDE_HORIZON_ARGS "$en" || { echo "apply.sh: startup arguments line not found" >&2; exit 1; }
 
 # 9. The signed-in account can change while the game runs (the player signs in or
-#    out in CryoxideMC's launcher), so it's held in a lock, not set once.
+#    out from the app's account button on the title screen), so it's held in a
+#    lock, not set once.
 au="$H/crates/horizon-client-render/src/auth.rs"
 grep -q 'pub fn clear_current' "$au" || perl -0pi -e 's|static CURRENT: OnceLock<Arc<AuthSession>> = OnceLock::new\(\);\n\n/// The account this game was started with \(set once at start\).\npub fn set_current\(session: AuthSession\) \{\n    let _ = CURRENT.set\(Arc::new\(session\)\);\n\}\npub fn current\(\) -> Option<Arc<AuthSession>> \{\n    CURRENT.get\(\).cloned\(\)\n\}|static CURRENT: std::sync::RwLock<Option<Arc<AuthSession>>> = std::sync::RwLock::new(None);\n\n/// The account in use: set at start, and again when the player signs in or out in\n/// CryoxideMC\x27s launcher.\npub fn set_current(session: AuthSession) {\n    if let Ok(mut current) = CURRENT.write() {\n        *current = Some(Arc::new(session));\n    }\n}\n/// Signed out: no account.\npub fn clear_current() {\n    if let Ok(mut current) = CURRENT.write() {\n        *current = None;\n    }\n}\npub fn current() -> Option<Arc<AuthSession>> {\n    CURRENT.read().ok().and_then(\|current\| current.clone())\n}|' "$au"
 grep -q 'pub fn clear_current' "$au" || { echo "apply.sh: the account store in auth.rs has changed" >&2; exit 1; }
 [ "$(grep -c 'OnceLock' "$au")" = 1 ] && perl -pi -e 's/sync::\{Arc, Mutex, OnceLock\},/sync::{Arc, Mutex},/' "$au"
 
-# 10. The launcher's requests (open a world, make one, join a server) and the
-#     title-screen signal: one game module, run each idle step on iPhone.
+# 10. The title-screen signal (the app shows its ad there only): one game module,
+#     run each idle step on iPhone.
 cp "$here/files/cryoxide.rs" "$H/crates/horizon-client/src/game/runtime/cryoxide.rs"
 wh="$H/crates/horizon-client/src/game/runtime/window_handler.rs"
 grep -q 'cryoxide_poll' "$wh" || perl -0pi -e 's|(    fn about_to_wait\(&mut self, event_loop: &ActiveEventLoop\) \{\n)(        self.idle\(event_loop\);\n)|$1        #[cfg(target_os = "ios")]\n        self.cryoxide_poll();\n$2|' "$wh"
@@ -84,7 +85,7 @@ grep -q 'cryoxide_poll' "$wh" || { echo "apply.sh: about_to_wait has changed" >&
 
 # 11. Touches work Horizon's screens as a mouse does: a touch moves the pointer
 #     there and presses, lifting the finger releases. (In-game touch controls are
-#     the launcher's job, still to come.)
+#     still to come.)
 grep -q 'WindowEvent::Touch(touch)' "$wh" || perl -0pi -e 's|(    fn window_event\(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent\) \{\n)|$1        #[cfg(target_os = "ios")]\n        if let WindowEvent::Touch(touch) = &event {\n            let (device_id, position) = (touch.device_id, touch.location);\n            let moved = WindowEvent::CursorMoved { device_id, position };\n            let press = \|state\| WindowEvent::MouseInput {\n                device_id,\n                state,\n                button: winit::event::MouseButton::Left,\n            };\n            match touch.phase {\n                winit::event::TouchPhase::Started => {\n                    self.window_event(event_loop, id, moved);\n                    self.window_event(event_loop, id, press(winit::event::ElementState::Pressed));\n                }\n                winit::event::TouchPhase::Moved => self.window_event(event_loop, id, moved),\n                winit::event::TouchPhase::Ended \| winit::event::TouchPhase::Cancelled => {\n                    self.window_event(event_loop, id, moved);\n                    self.window_event(event_loop, id, press(winit::event::ElementState::Released));\n                }\n            }\n            return;\n        }\n|' "$wh"
 grep -q 'WindowEvent::Touch(touch)' "$wh" || { echo "apply.sh: window_event has changed" >&2; exit 1; }
 

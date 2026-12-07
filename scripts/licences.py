@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Prints the licences of every Rust library oxide-core is built from, for
-Settings › Licences in the app. Run after `cargo fetch`; CI does this before
+"""Prints the licences of every Rust library the app's static library
+(cryoxide-horizon, with Horizon) is built from, for Licences in the app. Run in
+the patched Horizon checkout after `cargo fetch`; CI does this before
 generating the Xcode project.
 
-    python3 scripts/third_party_licences.py > OxideMC/Licenses/third-party.txt
+    (cd hz && python3 ../scripts/licences.py) > app/Resources/Licenses/third-party.txt
 
 Pass a saved `cargo metadata` JSON file as the first argument to use it instead
 of running cargo."""
@@ -13,7 +14,7 @@ import os
 import subprocess
 import sys
 
-ROOT = "oxide-core"
+ROOT = "cryoxide-horizon"
 NAMES = ("license", "licence", "copying", "notice", "unlicense", "copyright")
 
 
@@ -66,7 +67,7 @@ def licence_files(pkg):
 
 def main():
     pkgs = closure(metadata())
-    print("CryoxideMC is built with these Rust libraries. Each keeps its own licence.")
+    print("CryoxideMC (with the Horizon game engine) is built with these Rust libraries. Each keeps its own licence.")
     print(f"{len(pkgs)} libraries.\n")
     for p in pkgs:
         print(f"  {p['name']} {p['version']}: {p.get('license') or 'see its licence file'}")

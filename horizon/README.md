@@ -26,26 +26,16 @@ file format 5). CI checks it out and applies the changes below.
    where the main thread's stack is fixed at 1 MiB.
 7. The app's arguments come in CRYOXIDE_HORIZON_ARGS (separated by U+001F).
 8. CryoxideMC's crate `cryoxide-horizon` joins the workspace: the static library
-   the app links, with oxide-core inside.
+   the app links (starts Horizon, passes the signed-in account).
 9. The signed-in account can change while the game runs (a lock, not set-once),
-   for the launcher's sign-in and sign-out.
-10. `game/runtime/cryoxide.rs` (horizon/files): the launcher's requests (open a
-    world, make one, join a server), run each idle step, and the title-screen
-    signal that shows and hides the launcher.
+   for signing in and out from the app's account button.
+10. `game/runtime/cryoxide.rs` (horizon/files): the title-screen signal, so the
+    app shows its account button and ad on the title screen only.
 11. Touches work the menus like a mouse (move, press, release).
 
 ## Status
 
-- 7 Dec 2026: `horizon-client` (the plain game) type-checks for
-  `aarch64-apple-ios` with these changes (the "Horizon iOS probe" workflow).
-- 7 Dec 2026: the full app: CryoxideMC's launcher laid over the game's title
-  screen (horizon/app), Play, Servers and sign-in going to the new engine, a
-  setup screen for the prepared game files.
-- Next (was): a static library CryoxideMC links, with Horizon's winit app as the
-  app's main loop and the SwiftUI launcher shown over it; no subprocesses
-  (iOS can't start them); game and prepared files in the app's Documents;
-  sign-in tokens passed from the app; touch controls mapped onto Horizon's
-  input.
-
-Each change keeps Horizon's licence; changed Horizon files stay LGPL and their
-changes are published here.
+- 7 Dec 2026: CryoxideMC is Horizon. The app (app/) only starts Horizon, signs
+  in to Microsoft (Horizon's game has no sign-in of its own; its PC launcher
+  does it) and shows the ad and an account button on the title screen.
+- Next: test on an iPhone, then in-game touch controls.

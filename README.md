@@ -2,69 +2,48 @@
 
 # CryoxideMC
 
-A Minecraft: Java Edition client for iPhone and iPad, written in Rust, by
-Frost Studios. No Java and no JIT: the engine is compiled ahead of time like
-any App Store app. (It used to be called OxideMC.)
+[Horizon](https://github.com/horizon-rust/horizon), a Rust rewrite of Minecraft:
+Java Edition 26.3, on iPhone and iPad, by Frost Studios. No Java and no JIT: the
+game is compiled ahead of time like any App Store app.
 
 Website: [froststudios.org](https://froststudios.org)
 
-**Not an official Minecraft product. Not approved by or associated with
-Mojang or Microsoft.** CryoxideMC contains none of Mojang's files: textures,
-sounds and game data are downloaded from Mojang for the account that owns
-the game.
-
-## What it does
-
-- Joins Java Edition servers running Minecraft **26.3** (protocol 777)
-- Singleplayer survival and creative worlds with the Overworld, the Nether
-  and the End, structures, mobs, crafting, furnaces and the loom
-- Touch controls you can rearrange, plus game controllers and keyboard and
-  mouse
-- Microsoft sign-in, skins, Xbox and CryoxideMC friends
-- World import, export and backups through the Files app
-- A landscape launcher with Play, Servers, Friends and Account tabs; ads
-  only on the launcher, never in game
+**Not an official Minecraft product. Not approved by or associated with Mojang or
+Microsoft.** CryoxideMC contains none of Mojang's files: the game files are
+prepared on your own PC from the copy of the game you own.
 
 ## Install
 
-Every push to `main` builds an unsigned `CryoxideMC.ipa` and publishes it as
-a [GitHub release](https://github.com/lehithomson77-create/OxideMC/releases/latest).
+Every push to `main` builds an unsigned `CryoxideMC.ipa` and publishes it as a
+[GitHub release](https://github.com/lehithomson77-create/OxideMC/releases/latest).
 Install it with a sideloading app such as AltStore, SideStore or Sideloadly.
 
-## Layout
+The game files: install Horizon's launcher on a PC, sign in and let it prepare
+Minecraft 26.3, then copy its `26.3` folder (in
+`%APPDATA%\horizon-launcher\versions\<version>\.local\horizon-client`) into
+**On My iPhone › CryoxideMC** with the Files app.
+
+## What's here
 
 ```
-oxide-core/          Rust engine (protocol, sign-in, world, game)
-OxideMC/             SwiftUI app and Metal renderer
-  Licenses/          licence texts shown in Settings › Licences
-friends-service/     the optional friends service (Cloudflare Worker)
-docs/                the website (froststudios.org, GitHub Pages)
-project.yml          XcodeGen project
-scripts/             build helpers
+horizon/apply.sh         CryoxideMC's changes to Horizon for iPhone (listed in horizon/README.md)
+horizon/files/           a file the changes add to Horizon
+horizon/cryoxide-horizon the static library the app links (starts Horizon, passes the account)
+app/                     the iPhone app: starts Horizon, Microsoft sign-in, the title-screen ad
+docs/                    the website (froststudios.org)
+friends-service/         the friends service (Cloudflare Worker)
 ```
 
-## Building
-
-On a Mac: install Rust, Xcode and `brew install xcodegen`, then
-`xcodegen generate` and open `OxideMC.xcodeproj`.
-
-## Settings
-
-Everything you'd change lives in `OxideMC/Config.swift`:
-
-- `microsoftClientID`: your Azure app's client ID, once Microsoft approves
-  it for Minecraft services.
-- AdMob IDs (also set `GADApplicationIdentifier` in `project.yml`). Debug
-  builds use Google's test ads; Release builds can too, through the hidden
-  ad check (tap the logo in Settings › About five times).
-
-Never tap your own ads: AdMob bans accounts for invalid clicks.
+Horizon's own source is on the `horizon-src` branch, unmodified. CI checks it out,
+applies `horizon/apply.sh` and builds it (`.github/workflows/build-ipa.yml`).
 
 ## Licence
 
-Copyright © 2026 Frost Studios.
-
-CryoxideMC is free software under the
+CryoxideMC's own code: copyright © 2026 Frost Studios, free software under the
 [GNU Affero General Public License, version 3 or later](LICENSE), with an
-[extra permission](LICENSE-EXCEPTION.txt) to combine it with the Google Mobile
-Ads SDK and Apple's frameworks. Libraries it uses keep their own licences.
+[extra permission](LICENSE-EXCEPTION.txt) to combine it with the Google Mobile Ads
+SDK and Apple's frameworks.
+
+Horizon is under the GNU Lesser General Public License, version 3 or later (older
+parts MIT); its licence and notices are on the `horizon-src` branch and in the
+app's Licences screen.

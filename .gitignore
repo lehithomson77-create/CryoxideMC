@@ -1,10 +1,11 @@
-/target
-/rust-out
+/hz
 /build
 /Payload
 *.ipa
-OxideMC.xcodeproj/
-OxideMC/Info.plist
+app/CryoxideMC.xcodeproj/
+app/Sources/Info.plist
+app/rust-out/
+app/Libs.xcconfig
+app/Resources/Licenses/Engine-*.txt
 .DS_Store
 xcuserdata/
-OxideMC/Licenses/third-party.txt
