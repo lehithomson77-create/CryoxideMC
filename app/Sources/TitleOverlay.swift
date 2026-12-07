@@ -1,6 +1,7 @@
 // What CryoxideMC lays over Horizon, and only while Horizon's title screen shows:
-// an account button (top right) and the ad (bottom). Both fade away when a world or
-// server opens, so nothing of ours is ever over the game itself.
+// an account button (top right) and a small ad in the free top-left corner, clear of
+// Horizon's logo, buttons and bottom lines. Both fade away when a world or server
+// opens, so nothing of ours is ever over the game itself.
 import GoogleMobileAds
 import SwiftUI
 import UIKit
@@ -62,15 +63,18 @@ final class TitleOverlay: NSObject, BannerViewDelegate {
         Account.shared.onChange = { [weak self] in self?.refreshAccountButton() }
         refreshAccountButton()
 
-        // The ad, along the bottom.
+        // The ad: a standard 320 × 50 banner in the free top-left corner.
         adHolder.translatesAutoresizingMaskIntoConstraints = false
         adHolder.alpha = 0
+        adHolder.layer.cornerRadius = 10
+        adHolder.layer.cornerCurve = .continuous
+        adHolder.clipsToBounds = true
         view.addSubview(adHolder)
         NSLayoutConstraint.activate([
-            adHolder.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            adHolder.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            adHolder.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            adHolder.heightAnchor.constraint(equalToConstant: 60),
+            adHolder.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            adHolder.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            adHolder.widthAnchor.constraint(equalToConstant: 320),
+            adHolder.heightAnchor.constraint(equalToConstant: 50),
         ])
         loadAd(in: root)
         return true
@@ -139,7 +143,7 @@ final class TitleOverlay: NSObject, BannerViewDelegate {
             MobileAds.shared.start(completionHandler: nil)
             adsStarted = true
         }
-        let banner = BannerView(adSize: currentOrientationAnchoredAdaptiveBanner(width: root.view.bounds.width))
+        let banner = BannerView(adSize: AdSizeBanner)
         banner.adUnitID = Ads.bannerUnitID
         banner.rootViewController = root
         banner.delegate = self
@@ -147,7 +151,7 @@ final class TitleOverlay: NSObject, BannerViewDelegate {
         adHolder.addSubview(banner)
         NSLayoutConstraint.activate([
             banner.centerXAnchor.constraint(equalTo: adHolder.centerXAnchor),
-            banner.bottomAnchor.constraint(equalTo: adHolder.safeAreaLayoutGuide.bottomAnchor),
+            banner.centerYAnchor.constraint(equalTo: adHolder.centerYAnchor),
         ])
         self.banner = banner
         Log.write("Requesting a banner (\(Ads.bannerUnitID == Ads.testBannerUnitID ? "Google test ad" : "real ad unit"))", file: "ads.txt")
