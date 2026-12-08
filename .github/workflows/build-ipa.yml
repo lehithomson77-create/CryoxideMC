@@ -210,15 +210,12 @@ jobs:
           # The Java home becomes the app's "lib" folder, where OpenJDK Mobile looks for it.
           cp -R openjdk-out/java-home app/lib
           java=""
-          # Force-load libjvm: its Zero VM has references to platform and JNI entry
-          # points that the Darwin static archive linker may otherwise leave unpulled.
+          # Link libjvm as a normal archive so the linker pulls only needed objects.
+          # Force-loading every HotSpot object also pulls unused JIT/platform objects
+          # whose symbols are not provided by the iOS Zero build.
           for a in app/jdk/lib/*.a; do
             n=$(basename "$a" .a)
-            if [ "$n" = "libjvm" ]; then
-              java="$java -Wl,-force_load,\$(PROJECT_DIR)/jdk/lib/libjvm.a"
-            else
-              java="$java -l${n#lib}"
-            fi
+            java="$java -l${n#lib}"
           done
           libs=$(grep -o 'native-static-libs: .*' rust.log | tail -1 | sed 's/native-static-libs: //')
           echo "System libraries: $libs"
