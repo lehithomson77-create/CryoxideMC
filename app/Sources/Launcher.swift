@@ -51,6 +51,22 @@ enum LauncherOverlay {
     }
 }
 
+/// Runs the app when the game files aren't there yet: just the launcher, in its own window.
+final class SetupAppDelegate: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        let root = UIViewController()
+        root.view.backgroundColor = .systemBackground
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        self.window = window
+        LauncherOverlay.showWhenReady()
+        return true
+    }
+}
+
 // MARK: The launcher
 
 /// The signed-in player, for SwiftUI.
@@ -107,7 +123,7 @@ struct PlayTab: View {
     @State private var appeared = false
     @State private var floating = false
 
-    private var hasGameFiles: Bool { FileManager.default.fileExists(atPath: resources.appendingPathComponent("horizon-prepare.json").path) }
+    @State private var needsFiles = false
 
     var body: some View {
         ScrollView {
@@ -125,7 +141,7 @@ struct PlayTab: View {
                     Text("Minecraft: Java Edition 26.3").font(.headline).foregroundStyle(.secondary)
                 }
                 Button {
-                    LauncherOverlay.start()
+                    if hasGameFiles { LauncherOverlay.start() } else { needsFiles = true }
                 } label: {
                     Label("Start", systemImage: "play.fill")
                         .font(.title2.bold())
@@ -143,7 +159,7 @@ struct PlayTab: View {
                             .foregroundStyle(.secondary)
                     }
                     if !hasGameFiles {
-                        Label("Copy the 26.3 folder from your PC into On My iPhone › CryoxideMC first", systemImage: "folder.badge.questionmark")
+                        Label("Game files not found: copy the 26.3 folder from your PC into On My iPhone › CryoxideMC, then reopen the app", systemImage: "folder.badge.questionmark")
                             .foregroundStyle(.orange)
                     }
                 }
@@ -158,6 +174,16 @@ struct PlayTab: View {
         .onAppear {
             withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) { appeared = true }
             floating = true
+        }
+        .alert("Game files needed", isPresented: $needsFiles) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("""
+            On your PC, prepare the game with Horizon's launcher, then copy the 26.3 folder \
+            (the one with horizon-resources.json inside) into the Files app › On My iPhone › CryoxideMC.
+
+            Then close CryoxideMC completely (swipe it away) and open it again.
+            """)
         }
     }
 }
