@@ -68,7 +68,11 @@ jdk=$build/jdk
 
 echo "::group::static libraries"
 mkdir -p "$out/lib" "$out/include"
-cp "$build"/images/static-libs/lib/*.a "$out/lib/"
+# Only the natives of the modules shipped. Not libjsig (it replaces signal handling), libjli
+# (the java launcher), or the debugger, attach and smart-card ones.
+for lib in java jimage net nio zip verify management management_ext prefs extnet syslookup fallbackLinker; do
+  [ -f "$build/images/static-libs/lib/lib$lib.a" ] && cp "$build/images/static-libs/lib/lib$lib.a" "$out/lib/"
+done
 cp "$build"/images/static-libs/lib/zero/libjvm.a "$out/lib/"
 cp "$work"/support/libffi.a "$out/lib/"
 cp -R "$jdk"/include/. "$out/include/"
@@ -86,12 +90,19 @@ done
 echo "::endgroup::"
 
 echo "::group::Java home (jlink)"
-# The build JDK a cross build makes for the build machine: the same version, so its jlink
-# accepts these modules.
-jlink=$(find "$build" -path '*buildjdk*' -name jlink -type f -perm -u+x | head -1)
-jmod=$(dirname "$jlink")/jmod
-[ -x "$jlink" ] || { echo "no build JDK jlink under $build" >&2; exit 1; }
+# jlink and jmod of the same version, for macOS (the build machine): a cross build that only
+# makes static libraries makes no build JDK, so build one from the same sources.
+echo "::endgroup::"
+echo "::group::macOS JDK of the same version (for jlink)"
+(cd "$work/mobile" && bash configure --with-conf-name=macos-aarch64 --disable-warnings-as-errors \
+  --with-native-debug-symbols=none >/dev/null && make LOG=warn CONF=macos-aarch64 jdk-image)
+host_jdk=$work/mobile/build/macos-aarch64/images/jdk
+jlink=$host_jdk/bin/jlink
+jmod=$host_jdk/bin/jmod
+[ -x "$jlink" ] || { echo "no jlink in $host_jdk" >&2; exit 1; }
 "$jlink" --version
+echo "::endgroup::"
+echo "::group::Java home (jlink)"
 # java.base carries the files Java reads from its home: time zones, security, configuration.
 libs=$work/base-libs
 mkdir -p "$libs"
