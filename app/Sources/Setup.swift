@@ -26,6 +26,8 @@ struct Pins {
     let version: String
     let client: String
     let server: String
+    /// The version JSON's SHA-1 the preparer pins, and every one it accepts.
+    let manifest: String?
     let manifests: Set<String>
 
     static func load() throws -> Pins {
@@ -37,8 +39,9 @@ struct Pins {
             throw SetupError("This copy of CryoxideMC is missing its setup files. Reinstall the app.")
         }
         var manifests = Set(lock["accepted_manifest_sha1"] as? [String] ?? [])
-        if let pinned = lock["manifest_sha1"] as? String { manifests.insert(pinned) }
-        return Pins(version: version, client: client, server: server, manifests: manifests)
+        let pinned = lock["manifest_sha1"] as? String
+        if let pinned { manifests.insert(pinned) }
+        return Pins(version: version, client: client, server: server, manifest: pinned, manifests: manifests)
     }
 }
 
@@ -103,18 +106,32 @@ enum Mojang {
     /// Everything to download for `pins.version`: the version's JSON and asset index are
     /// fetched first (they list the rest).
     static func plan(_ pins: Pins) async throws -> [DownloadItem] {
-        let listing = try await json(manifest)
-        guard let entry = (listing["versions"] as? [[String: Any]])?.first(where: { $0["id"] as? String == pins.version }),
-              let url = (entry["url"] as? String).flatMap(URL.init(string:)),
-              let sha = entry["sha1"] as? String else {
-            throw SetupError("Mojang doesn't list Minecraft \(pins.version).")
-        }
-        if !pins.manifests.contains(sha) {
-            Log.write("Mojang's \(pins.version) JSON \(sha) isn't one the preparer lists", file: "setup.txt")
-        }
         let versionFolder = SetupPaths.minecraft.appendingPathComponent("versions/\(pins.version)", isDirectory: true)
         let versionJSON = versionFolder.appendingPathComponent("\(pins.version).json")
-        try await save(DownloadItem(url: url, path: versionJSON, sha1: sha, size: 0))
+        // The version JSON the preparer pins, from Mojang's package store: Mojang republishes a
+        // version's JSON now and then, and the preparer accepts only the ones it lists.
+        var pinnedSaved = false
+        if let pinned = pins.manifest,
+           let url = URL(string: "https://piston-meta.mojang.com/v1/packages/\(pinned)/\(pins.version).json") {
+            do {
+                try await save(DownloadItem(url: url, path: versionJSON, sha1: pinned, size: 0))
+                pinnedSaved = true
+            } catch {
+                Log.write("The pinned \(pins.version) JSON didn't download: \(error.localizedDescription)", file: "setup.txt")
+            }
+        }
+        if !pinnedSaved {
+            let listing = try await json(manifest)
+            guard let entry = (listing["versions"] as? [[String: Any]])?.first(where: { $0["id"] as? String == pins.version }),
+                  let url = (entry["url"] as? String).flatMap(URL.init(string:)),
+                  let sha = entry["sha1"] as? String else {
+                throw SetupError("Mojang doesn't list Minecraft \(pins.version).")
+            }
+            if !pins.manifests.contains(sha) {
+                Log.write("Mojang's \(pins.version) JSON \(sha) isn't one the preparer lists", file: "setup.txt")
+            }
+            try await save(DownloadItem(url: url, path: versionJSON, sha1: sha, size: 0))
+        }
         guard let version = try JSONSerialization.jsonObject(with: Data(contentsOf: versionJSON)) as? [String: Any],
               let downloads = version["downloads"] as? [String: Any] else {
             throw SetupError("Minecraft \(pins.version)'s file list didn't read.")

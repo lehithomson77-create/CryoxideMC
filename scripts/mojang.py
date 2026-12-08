@@ -57,14 +57,19 @@ def main():
     version = lock["version"]
     out = args.out
 
-    listing = json.loads(fetch(MANIFEST))
-    entry = next(v for v in listing["versions"] if v["id"] == version)
-    accepted = {lock["manifest_sha1"], *lock.get("accepted_manifest_sha1", [])}
-    if entry["sha1"] not in accepted:
-        print(f"warning: Mojang's {version} JSON ({entry['sha1']}) is not one Horizon accepts",
-              file=sys.stderr)
+    # The version JSON Horizon pins, from Mojang's own package store: Mojang republishes a
+    # version's JSON now and then (new translations), and the preparer accepts only some.
     manifest_path = os.path.join(out, "versions", version, f"{version}.json")
-    save(entry["url"], manifest_path, entry["sha1"])
+    pinned = lock["manifest_sha1"]
+    try:
+        save(f"https://piston-meta.mojang.com/v1/packages/{pinned}/{version}.json",
+             manifest_path, pinned)
+    except Exception as error:
+        print(f"warning: the pinned {version} JSON didn't download ({error}); using Mojang's listing",
+              file=sys.stderr)
+        listing = json.loads(fetch(MANIFEST))
+        entry = next(v for v in listing["versions"] if v["id"] == version)
+        save(entry["url"], manifest_path, entry["sha1"])
     manifest = json.load(open(manifest_path))
 
     downloads = manifest["downloads"]
