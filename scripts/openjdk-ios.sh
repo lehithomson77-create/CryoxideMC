@@ -1,0 +1,118 @@
+#!/bin/bash
+# CryoxideMC: builds Java for iPhone with OpenJDK Mobile's Zero interpreter, which makes no
+# machine code at run time, so it needs no JIT. The app uses it once, during first-launch setup,
+# to run Horizon's exporters against the player's own Minecraft; the game itself has no Java.
+#
+#   scripts/openjdk-ios.sh OUT
+#
+# OUT/lib       static libraries the app links (libjvm, the class libraries' natives, libffi)
+# OUT/include   jni.h and friends
+# OUT/java-home the Java home the app ships as its "lib" folder (a jlink image: lib/modules,
+#               conf/, ...), with only the modules Minecraft's code needs
+#
+# Runs on a macOS runner with Xcode, a boot JDK 26 on JAVA_HOME, autoconf and GNU make.
+# Copyright (C) 2026 Frost Studios. GNU AGPL v3 or later. OpenJDK is GPLv2 with the Classpath
+# Exception; ios-tools (symbol_keeper.cpp, the build recipe followed here) is AGPL v3.
+set -euo pipefail
+
+MOBILE_REPO=https://github.com/openjdk/mobile.git
+MOBILE_SHA=c13417aa36f8f44755d0984b58aa735d0b41f233
+TOOLS_SHA=2f0a489b48cdb13901185be051004f7a9c23bf14
+LIBFFI_ZIP=https://github.com/openjdk-mobile/ios-tools/releases/download/libffi-build/libffi-ios.zip
+# Minecraft's server code and the exporters: logging (log4j, java.logging), XML config, JMX,
+# Unsafe (netty, fastutil), zip file systems, JFR's event classes, HTTP.
+MODULES="java.base java.logging java.management java.naming java.net.http java.scripting \
+java.security.sasl java.sql java.transaction.xa java.xml java.instrument java.prefs \
+jdk.unsupported jdk.zipfs jdk.management jdk.jfr jdk.net jdk.crypto.ec jdk.charsets"
+
+out=$(mkdir -p "$1" && cd "$1" && pwd)
+work=${RUNNER_TEMP:-/tmp}/openjdk-ios
+rm -rf "$work"
+mkdir -p "$work"
+cd "$work"
+
+echo "::group::libffi for iOS"
+curl -fsSL -o libffi-ios.zip "$LIBFFI_ZIP"
+mkdir support
+unzip -q libffi-ios.zip -d support
+echo "::endgroup::"
+
+echo "::group::OpenJDK Mobile sources ($MOBILE_SHA)"
+git init -q mobile
+git -C mobile fetch -q --depth 1 "$MOBILE_REPO" "$MOBILE_SHA"
+git -C mobile checkout -q FETCH_HEAD
+curl -fsSL -o mobile/src/hotspot/os/bsd/symbol_keeper.cpp \
+  "https://raw.githubusercontent.com/openjdk-mobile/ios-tools/$TOOLS_SHA/openjdk-ext/src/hotspot/symbol_keeper.cpp"
+echo "::endgroup::"
+
+echo "::group::configure"
+cd mobile
+sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+bash configure \
+  --with-conf-name=ios-aarch64-zero-release \
+  --disable-warnings-as-errors \
+  --openjdk-target=aarch64-macos-ios \
+  --with-sysroot="$sdk" \
+  --with-libffi-include="$work/support/include/ffi" \
+  --with-libffi-lib="$work/support" \
+  --with-cups-include="$(xcrun --sdk macosx --show-sdk-path)/usr/include" \
+  --with-native-debug-symbols=none
+echo "::endgroup::"
+
+echo "::group::make static-libs-image"
+make LOG=warn CONF=ios-aarch64-zero-release static-libs-image
+echo "::endgroup::"
+
+build=$work/mobile/build/ios-aarch64-zero-release
+jdk=$build/jdk
+
+echo "::group::static libraries"
+mkdir -p "$out/lib" "$out/include"
+cp "$build"/images/static-libs/lib/*.a "$out/lib/"
+cp "$build"/images/static-libs/lib/zero/libjvm.a "$out/lib/"
+cp "$work"/support/libffi.a "$out/lib/"
+cp -R "$jdk"/include/. "$out/include/"
+[ -d "$out/include/ios" ] && cp "$out"/include/ios/* "$out/include/"
+ls -la "$out/lib"
+echo "::endgroup::"
+
+echo "::group::licences"
+mkdir -p "$out/legal"
+cp "$work"/mobile/LICENSE "$work"/mobile/ASSEMBLY_EXCEPTION "$out/legal/"
+cp "$work"/mobile/ADDITIONAL_LICENSE_INFO "$out/legal/" 2>/dev/null || true
+for module in $MODULES; do
+  [ -d "$jdk/legal/$module" ] && cp -RL "$jdk/legal/$module" "$out/legal/" || true
+done
+echo "::endgroup::"
+
+echo "::group::Java home (jlink)"
+# The build JDK a cross build makes for the build machine: the same version, so its jlink
+# accepts these modules.
+jlink=$(find "$build" -path '*buildjdk*' -name jlink -type f -perm -u+x | head -1)
+jmod=$(dirname "$jlink")/jmod
+[ -x "$jlink" ] || { echo "no build JDK jlink under $build" >&2; exit 1; }
+"$jlink" --version
+# java.base carries the files Java reads from its home: time zones, security, configuration.
+libs=$work/base-libs
+mkdir -p "$libs"
+rsync -a --exclude '*.a' --exclude '*.dylib' --exclude '*.dSYM' --exclude 'server/' \
+  --exclude 'zero/' --exclude 'client/' --exclude 'src.zip' --exclude 'ct.sym' \
+  --exclude 'modules' "$jdk/lib/" "$libs/"
+mkdir -p "$work/jmods"
+picked=()
+for module in $MODULES; do
+  [ -d "$jdk/modules/$module" ] || { echo "skipping $module (not built)"; continue; }
+  extra=()
+  if [ "$module" = java.base ]; then
+    extra=(--libs "$libs" --config "$jdk/conf")
+  fi
+  "$jmod" create --class-path "$jdk/modules/$module" --target-platform ios-aarch64 \
+    ${extra[@]+"${extra[@]}"} "$work/jmods/$module.jmod"
+  picked+=("$module")
+done
+list=$(IFS=,; echo "${picked[*]}")
+"$jlink" --module-path "$work/jmods" --add-modules "$list" --output "$out/java-home" \
+  --no-header-files --no-man-pages --strip-debug
+du -sh "$out/java-home"
+find "$out/java-home" -maxdepth 2
+echo "::endgroup::"

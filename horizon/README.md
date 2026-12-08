@@ -32,10 +32,21 @@ file format 5). CI checks it out and applies the changes below.
 10. `game/runtime/cryoxide.rs` (horizon/files): the title-screen signal, so the
     app shows its account button and ad on the title screen only.
 11. Touches work the menus like a mouse (move, press, release).
+12. Nothing starts until the launcher's Start: the resource loader waits, and the
+    loading screen opens no window until then.
+13. First-launch setup with no PC: horizon-prepare runs in the app. Its `java`
+    processes and exporter worker JVMs become calls into the app's one Java VM
+    (OpenJDK Mobile's Zero interpreter, no JIT): `jvm_ios.rs` and `worker_ios.rs`
+    (horizon/files), with the Java host in horizon/prepare-host. The data generator
+    runs from the extracted server jar with an absolute output folder.
 
 ## Status
 
 - 7 Dec 2026: CryoxideMC is Horizon. The app (app/) only starts Horizon, signs
   in to Microsoft (Horizon's game has no sign-in of its own; its PC launcher
   does it) and shows the ad and an account button on the title screen.
+- 7 Dec 2026: no-PC setup. The app downloads Minecraft from Mojang after Microsoft
+  sign-in and runs Horizon's preparer on the phone (Setup.swift). CI builds Java for
+  iPhone (scripts/openjdk-ios.sh) and compiles the exporters (scripts/mojang.py,
+  then one preparation on Linux); neither ships Mojang's files.
 - Next: test on an iPhone, then in-game touch controls.

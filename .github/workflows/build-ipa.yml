@@ -1,6 +1,12 @@
 # Builds CryoxideMC.ipa: Horizon (the horizon-src branch, patched for iPhone by
 # horizon/apply.sh) as a static library, inside the small app in app/, unsigned.
 # Each build on main is published as a release, build-N.
+#
+# Two jobs feed it, each cached so it only runs again when its inputs change:
+#   jdk        Java for iPhone (OpenJDK Mobile, Zero interpreter: no JIT), for first-launch
+#              setup on the phone (scripts/openjdk-ios.sh, about an hour the first time)
+#   exporters  Horizon's exporter classes, compiled against Minecraft downloaded from Mojang,
+#              with the preparer folder the app ships (no Mojang files are shipped)
 name: Build IPA
 
 on:
@@ -12,7 +18,135 @@ permissions:
   contents: write
 
 jobs:
+  jdk:
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache key
+        id: key
+        run: echo "key=openjdk-ios-$(shasum -a 256 scripts/openjdk-ios.sh | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: openjdk-out
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Use the newest Xcode
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+
+      - name: Build tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          brew install autoconf make
+          echo "$(brew --prefix)/opt/make/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Boot JDK
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "26"
+
+      - name: Build Java for iPhone
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash scripts/openjdk-ios.sh openjdk-out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openjdk-ios
+          path: openjdk-out
+
+  exporters:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Horizon (the horizon-src branch)
+        uses: actions/checkout@v4
+        with:
+          ref: horizon-src
+          path: hz
+
+      - name: Cache key
+        id: key
+        run: |
+          key=$( (find hz/mods/horizon/src/test/java/dev/horizonlab/parity -type f | sort | xargs cat; \
+            cat hz/research-lock.json hz/crates/horizon-prepare/src/*.rs horizon/prepare-host/*.java scripts/mojang.py) \
+            | sha256sum | cut -c1-16)
+          echo "key=prepare-root-v1-$key" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: prepare-root
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Java 25 (what research-lock.json pins)
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Download Minecraft from Mojang
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python3 scripts/mojang.py --lock hz/research-lock.json --out mc
+
+      - name: Build Horizon's preparer
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: hz
+        run: cargo build --release -p horizon-prepare
+
+      - name: Prepare once (compiles the exporters, and checks the download's layout)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          hz/target/release/horizon-prepare --prepare --root hz --minecraft-dir mc \
+            --server-jar mc/server.jar --output prepared 2>&1 | tee prepare.log | tail -40
+
+      - name: The preparer folder the app ships
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          key=$(ls hz/.local/exporters | grep -v '^\.' | head -1)
+          parity=mods/horizon/src/test/java/dev/horizonlab
+          mkdir -p "prepare-root/$parity" prepare-root/cryoxide build/host
+          cp hz/research-lock.json prepare-root/
+          cp -R "hz/$parity/parity" "prepare-root/$parity/"
+          cp -R "hz/.local/exporters/$key" prepare-root/exporters
+          rm -f prepare-root/exporters/*.log
+          javac --release 25 -d build/host horizon/prepare-host/Host.java
+          jar cf prepare-root/cryoxide/host.jar -C build/host .
+          cp=$(find mc/libraries -name '*.jar' | tr '\n' ':')mc/versions/26.3/26.3.jar
+          javac --release 25 -proc:none -cp "$cp" -d prepare-root/cryoxide/worker horizon/prepare-host/Worker.java
+          du -sh prepare-root
+          find prepare-root -maxdepth 2
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prepare-root
+          path: prepare-root
+          include-hidden-files: true
+
+      - name: Upload the preparation log
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepare-log
+          path: |
+            prepare.log
+            hz/.local/*.log
+
   ipa:
+    needs: [jdk, exporters]
     runs-on: macos-15
     timeout-minutes: 300
     steps:
@@ -56,13 +190,31 @@ jobs:
             -- --print native-static-libs 2>&1 | tee ../rust.log
           ls -lh target/aarch64-apple-ios/fast/libcryoxide_horizon.a
 
+      - name: Java for first-launch setup
+        uses: actions/download-artifact@v4
+        with:
+          name: openjdk-ios
+          path: openjdk-out
+
+      - name: Horizon's preparer folder
+        uses: actions/download-artifact@v4
+        with:
+          name: prepare-root
+          path: app/prepare-root
+
       - name: Link settings for Xcode
         run: |
-          mkdir -p app/rust-out
+          mkdir -p app/rust-out app/jdk
           cp hz/target/aarch64-apple-ios/fast/libcryoxide_horizon.a app/rust-out/
+          cp -R openjdk-out/lib app/jdk/lib
+          # The Java home becomes the app's "lib" folder, where OpenJDK Mobile looks for it.
+          cp -R openjdk-out/java-home app/lib
+          java=""
+          for a in app/jdk/lib/*.a; do n=$(basename "$a" .a); java="$java -l${n#lib}"; done
           libs=$(grep -o 'native-static-libs: .*' rust.log | tail -1 | sed 's/native-static-libs: //')
           echo "System libraries: $libs"
-          echo "OTHER_LDFLAGS = -ObjC -lcryoxide_horizon $libs" > app/Libs.xcconfig
+          echo "Java libraries: $java"
+          echo "OTHER_LDFLAGS = -ObjC -lcryoxide_horizon $libs $java -lc++ -lz -framework CoreFoundation -framework SystemConfiguration -framework Security" > app/Libs.xcconfig
 
       - name: Licences for the app
         run: |
@@ -71,6 +223,8 @@ jobs:
           cp hz/LICENSES/MIT.txt app/Resources/Licenses/Engine-MIT.txt
           cp hz/THIRD_PARTY_NOTICES.md app/Resources/Licenses/Engine-notices.txt
           (cd hz && cargo fetch && python3 ../scripts/licences.py) > app/Resources/Licenses/third-party.txt
+          cat openjdk-out/legal/LICENSE openjdk-out/legal/ASSEMBLY_EXCEPTION > app/Resources/Licenses/Java-OpenJDK.txt
+          for f in openjdk-out/legal/*/*.md; do [ -f "$f" ] && { echo "== ${f#openjdk-out/legal/}"; cat "$f"; echo; }; done > app/Resources/Licenses/Java-notices.txt
           wc -l app/Resources/Licenses/*.txt
 
       - name: Install XcodeGen
@@ -108,7 +262,7 @@ jobs:
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --title "CryoxideMC $tag" \
-            --notes "Horizon (Minecraft: Java Edition 26.3 in Rust) on iPhone and iPad. Open the app, tap Start, and you're on Minecraft's title screen. Unsigned: install with a sideloading app. Copy the 26.3 folder prepared on your PC into On My iPhone > CryoxideMC with the Files app. Not an official Minecraft product."
+            --notes "Horizon (Minecraft: Java Edition 26.3 in Rust) on iPhone and iPad. Open the app, sign in with Microsoft, and tap Set up: it downloads Minecraft from Mojang and prepares it on the phone (no PC needed; keep the app open). Then tap Start. Unsigned: install with a sideloading app. Not an official Minecraft product."
 
       - name: Upload logs
         if: always()

@@ -18,7 +18,11 @@ let logs = documents.appendingPathComponent("logs", isDirectory: true)
 let resourceCandidates = ["26.3", "26.3/26.3", "horizon-client/26.3", ".local/horizon-client/26.3"]
     .map { documents.appendingPathComponent($0, isDirectory: true) }
 func findGameFiles() -> URL? {
-    resourceCandidates.first { files.fileExists(atPath: $0.appendingPathComponent("horizon-resources.json").path) }
+    resourceCandidates.first {
+        files.fileExists(atPath: $0.appendingPathComponent("horizon-resources.json").path)
+            // Setup on the phone was cut short: not ready yet (Setup.swift).
+            && !files.fileExists(atPath: $0.appendingPathComponent(".cryoxide-setup-incomplete").path)
+    }
 }
 let foundResources = findGameFiles()
 let resources = foundResources ?? resourceCandidates[0]
@@ -30,10 +34,10 @@ for folder in [gameDir, logs] {
 let note = documents.appendingPathComponent("Put the 26.3 folder here.txt")
 if !hasGameFiles {
     try? """
-    CryoxideMC needs the game files prepared on your PC, in a folder called 26.3
-    (it has a file called horizon-resources.json inside).
-    Copy that folder into this folder (On My iPhone > CryoxideMC), next to this note,
-    then close CryoxideMC completely and open it again. The files are only for you: don't share them.
+    CryoxideMC sets Minecraft up itself: open the app, sign in with Microsoft and tap Set up.
+    (Or, with a PC: copy the 26.3 folder Horizon's launcher prepared, the one with
+    horizon-resources.json inside, into this folder, then open CryoxideMC again.)
+    The game files are only for you: don't share them.
     """.write(to: note, atomically: true, encoding: .utf8)
 } else {
     try? files.removeItem(at: note)

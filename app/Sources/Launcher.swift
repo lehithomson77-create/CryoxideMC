@@ -92,7 +92,7 @@ struct LauncherView: View {
     }
 }
 
-private extension View {
+extension View {
     /// Every tab: its title, the gear for settings, and the ad along the bottom.
     func launcherChrome(title: String, settingsOpen: Binding<Bool>) -> some View {
         self
@@ -121,7 +121,7 @@ struct PlayTab: View {
     @State private var appeared = false
     @State private var floating = false
 
-    @State private var needsFiles = false
+    @State private var settingUp = false
 
     var body: some View {
         ScrollView {
@@ -139,9 +139,9 @@ struct PlayTab: View {
                     Text("Minecraft: Java Edition 26.3").font(.headline).foregroundStyle(.secondary)
                 }
                 Button {
-                    if hasGameFiles { LauncherOverlay.start() } else { needsFiles = true }
+                    if hasGameFiles { LauncherOverlay.start() } else { settingUp = true }
                 } label: {
-                    Label("Start", systemImage: "play.fill")
+                    Label(hasGameFiles ? "Start" : "Set up", systemImage: hasGameFiles ? "play.fill" : "arrow.down.circle.fill")
                         .font(.title2.bold())
                         .frame(minWidth: 220)
                         .padding(.vertical, 6)
@@ -157,7 +157,7 @@ struct PlayTab: View {
                             .foregroundStyle(.secondary)
                     }
                     if !hasGameFiles {
-                        Label("Game files not found: copy the 26.3 folder from your PC into On My iPhone › CryoxideMC, then reopen the app", systemImage: "folder.badge.questionmark")
+                        Label("First time: Set up downloads Minecraft from Mojang and prepares it on this iPhone", systemImage: "sparkles")
                             .foregroundStyle(.orange)
                     }
                 }
@@ -173,15 +173,8 @@ struct PlayTab: View {
             withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) { appeared = true }
             floating = true
         }
-        .alert("Game files needed", isPresented: $needsFiles) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("""
-            On your PC, prepare the game with Horizon's launcher, then copy the 26.3 folder \
-            (the one with horizon-resources.json inside) into the Files app › On My iPhone › CryoxideMC.
-
-            Then close CryoxideMC completely (swipe it away) and open it again.
-            """)
+        .fullScreenCover(isPresented: $settingUp) {
+            SetupView().tint(.orange)
         }
     }
 }
@@ -376,6 +369,8 @@ struct LicencesView: View {
         Entry(id: "Engine-MIT", title: "Game engine (Horizon): MIT licence"),
         Entry(id: "Engine-notices", title: "Game engine (Horizon): third-party notices"),
         Entry(id: "third-party", title: "Rust libraries"),
+        Entry(id: "Java-OpenJDK", title: "Java for setup (OpenJDK Mobile): GPL v2 with the Classpath Exception"),
+        Entry(id: "Java-notices", title: "Java for setup: third-party notices"),
     ].filter { Bundle.main.url(forResource: $0.id, withExtension: "txt") != nil }
 
     var body: some View {

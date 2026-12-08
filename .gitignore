@@ -9,3 +9,11 @@ app/Libs.xcconfig
 app/Resources/Licenses/Engine-*.txt
 .DS_Store
 xcuserdata/
+app/jdk/
+app/lib/
+app/prepare-root/
+app/Resources/Licenses/Java-*.txt
+/mc
+/openjdk-out
+/prepare-root
+/prepared

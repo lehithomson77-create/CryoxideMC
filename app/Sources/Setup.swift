@@ -1,0 +1,516 @@
+// CryoxideMC's first-launch setup, with no PC: after Microsoft sign-in (which proves the player
+// owns Minecraft), download Minecraft: Java Edition from Mojang's own servers, as every launcher
+// does, then run Horizon's preparer on the phone to make the game files. The preparer's Java
+// steps run in the app (OpenJDK Mobile, an interpreter: no JIT), once; the game itself is Rust.
+import CryptoKit
+import SwiftUI
+import UIKit
+
+// MARK: Where setup works
+
+enum SetupPaths {
+    static let base = documents.appendingPathComponent("setup", isDirectory: true)
+    /// Minecraft as the official launcher lays it out: versions/, libraries/, assets/.
+    static let minecraft = base.appendingPathComponent("minecraft", isDirectory: true)
+    static let serverJar = minecraft.appendingPathComponent("server.jar")
+    /// The preparer's folder: the copy shipped with the app, and its scratch files (.local).
+    static let root = base.appendingPathComponent("root", isDirectory: true)
+    static let temp = base.appendingPathComponent("tmp", isDirectory: true)
+    static let bundledRoot = Bundle.main.bundleURL.appendingPathComponent("prepare-root", isDirectory: true)
+    /// Here while the game files are being made: the app doesn't start the game with them yet.
+    static let incomplete = resourceCandidates[0].appendingPathComponent(".cryoxide-setup-incomplete")
+}
+
+/// What research-lock.json pins: the version, and the checksums the preparer accepts.
+struct Pins {
+    let version: String
+    let client: String
+    let server: String
+    let manifests: Set<String>
+
+    static func load() throws -> Pins {
+        let data = try Data(contentsOf: SetupPaths.bundledRoot.appendingPathComponent("research-lock.json"))
+        guard let lock = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["minecraft"] as? [String: Any],
+              let version = lock["version"] as? String,
+              let client = lock["client_sha1"] as? String,
+              let server = lock["server_sha1"] as? String else {
+            throw SetupError("This copy of CryoxideMC is missing its setup files. Reinstall the app.")
+        }
+        var manifests = Set(lock["accepted_manifest_sha1"] as? [String] ?? [])
+        if let pinned = lock["manifest_sha1"] as? String { manifests.insert(pinned) }
+        return Pins(version: version, client: client, server: server, manifests: manifests)
+    }
+}
+
+struct SetupError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+// MARK: Download from Mojang
+
+struct DownloadItem: Sendable {
+    let url: URL
+    let path: URL
+    let sha1: String?
+    let size: Int64
+}
+
+enum Mojang {
+    static let manifest = URL(string: "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")!
+
+    static func json(_ url: URL) async throws -> [String: Any] {
+        let (data, _) = try await URLSession.shared.data(from: url)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw SetupError("Mojang sent something unexpected (\(url.lastPathComponent)).")
+        }
+        return object
+    }
+
+    static func sha1(_ data: Data) -> String {
+        Insecure.SHA1.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Fetches `url` to `path`, checking its SHA-1, with a few tries.
+    static func save(_ item: DownloadItem) async throws {
+        var lastError: Error = SetupError("Couldn't download \(item.path.lastPathComponent).")
+        for _ in 0..<4 {
+            do {
+                let (temporary, response) = try await URLSession.shared.download(from: item.url)
+                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    throw SetupError("Mojang answered \(http.statusCode) for \(item.path.lastPathComponent).")
+                }
+                if let expected = item.sha1 {
+                    let data = try Data(contentsOf: temporary, options: .mappedIfSafe)
+                    guard sha1(data) == expected else {
+                        throw SetupError("\(item.path.lastPathComponent) arrived damaged.")
+                    }
+                }
+                let files = FileManager.default
+                try files.createDirectory(at: item.path.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? files.removeItem(at: item.path)
+                try files.moveItem(at: temporary, to: item.path)
+                return
+            } catch {
+                lastError = error
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        throw lastError
+    }
+
+    /// Everything to download for `pins.version`: the version's JSON and asset index are
+    /// fetched first (they list the rest).
+    static func plan(_ pins: Pins) async throws -> [DownloadItem] {
+        let listing = try await json(manifest)
+        guard let entry = (listing["versions"] as? [[String: Any]])?.first(where: { $0["id"] as? String == pins.version }),
+              let url = (entry["url"] as? String).flatMap(URL.init(string:)),
+              let sha = entry["sha1"] as? String else {
+            throw SetupError("Mojang doesn't list Minecraft \(pins.version).")
+        }
+        if !pins.manifests.contains(sha) {
+            Log.write("Mojang's \(pins.version) JSON \(sha) isn't one the preparer lists", file: "setup.txt")
+        }
+        let versionFolder = SetupPaths.minecraft.appendingPathComponent("versions/\(pins.version)", isDirectory: true)
+        let versionJSON = versionFolder.appendingPathComponent("\(pins.version).json")
+        try await save(DownloadItem(url: url, path: versionJSON, sha1: sha, size: 0))
+        guard let version = try JSONSerialization.jsonObject(with: Data(contentsOf: versionJSON)) as? [String: Any],
+              let downloads = version["downloads"] as? [String: Any] else {
+            throw SetupError("Minecraft \(pins.version)'s file list didn't read.")
+        }
+        var items: [DownloadItem] = []
+        func add(_ info: [String: Any]?, to path: URL, sha1 pinned: String? = nil) {
+            guard let info, let url = (info["url"] as? String).flatMap(URL.init(string:)) else { return }
+            let size = (info["size"] as? NSNumber)?.int64Value ?? 0
+            items.append(DownloadItem(url: url, path: path, sha1: pinned ?? info["sha1"] as? String, size: size))
+        }
+        add(downloads["client"] as? [String: Any], to: versionFolder.appendingPathComponent("\(pins.version).jar"), sha1: pins.client)
+        add(downloads["server"] as? [String: Any], to: SetupPaths.serverJar, sha1: pins.server)
+        // Every library, whatever system its rules name: the preparer checks the ones it uses.
+        for library in version["libraries"] as? [[String: Any]] ?? [] {
+            guard let artifact = (library["downloads"] as? [String: Any])?["artifact"] as? [String: Any],
+                  let path = artifact["path"] as? String, !path.contains("..") else { continue }
+            add(artifact, to: SetupPaths.minecraft.appendingPathComponent("libraries/\(path)"))
+        }
+        guard let index = version["assetIndex"] as? [String: Any],
+              let id = index["id"] as? String,
+              let indexURL = (index["url"] as? String).flatMap(URL.init(string:)) else {
+            throw SetupError("Minecraft \(pins.version) names no assets.")
+        }
+        let indexPath = SetupPaths.minecraft.appendingPathComponent("assets/indexes/\(id).json")
+        try await save(DownloadItem(url: indexURL, path: indexPath, sha1: index["sha1"] as? String, size: 0))
+        guard let objects = (try JSONSerialization.jsonObject(with: Data(contentsOf: indexPath)) as? [String: Any])?["objects"] as? [String: [String: Any]] else {
+            throw SetupError("Minecraft's asset list didn't read.")
+        }
+        var seen = Set<String>()
+        for object in objects.values {
+            guard let hash = object["hash"] as? String, hash.count == 40, seen.insert(hash).inserted else { continue }
+            let prefix = String(hash.prefix(2))
+            items.append(DownloadItem(
+                url: URL(string: "https://resources.download.minecraft.net/\(prefix)/\(hash)")!,
+                path: SetupPaths.minecraft.appendingPathComponent("assets/objects/\(prefix)/\(hash)"),
+                sha1: hash,
+                size: (object["size"] as? NSNumber)?.int64Value ?? 0))
+        }
+        return items
+    }
+}
+
+// MARK: The setup's state
+
+private let prepareListener: @convention(c) (Int32, Float, UnsafePointer<CChar>?) -> Void = { kind, fraction, text in
+    let line = text.map { String(cString: $0) } ?? ""
+    if !line.isEmpty { Log.write(line, file: "setup.txt") }
+    Task { @MainActor in SetupModel.shared.heard(kind: kind, fraction: fraction, line: line) }
+}
+
+@MainActor
+final class SetupModel: ObservableObject {
+    static let shared = SetupModel()
+
+    enum Phase: Equatable {
+        case waiting, downloading, preparing, finished
+        case failed(String)
+    }
+
+    @Published var phase: Phase = .waiting
+    @Published var downloaded: Int64 = 0
+    @Published var total: Int64 = 0
+    @Published var prepared: Double = 0
+    @Published var line = ""
+    /// Setup ran before and was cut short: the button says Continue.
+    @Published var resumable = FileManager.default.fileExists(atPath: SetupPaths.base.path)
+
+    var working: Bool { phase == .downloading || phase == .preparing }
+
+    func start() {
+        guard !working else { return }
+        guard Account.shared.name != nil else {
+            phase = .failed("Sign in with your Microsoft account first: it shows Mojang you own Minecraft: Java Edition.")
+            return
+        }
+        UIApplication.shared.isIdleTimerDisabled = true
+        Log.write("Setup started (build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))", file: "setup.txt")
+        Task {
+            do {
+                try await download()
+                try await prepare()
+                finish()
+            } catch {
+                Log.write("Setup stopped: \(error.localizedDescription)", file: "setup.txt")
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
+                    phase = .failed(error.localizedDescription)
+                }
+                resumable = true
+            }
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+    }
+
+    private func download() async throws {
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { phase = .downloading }
+        line = "Asking Mojang for Minecraft…"
+        let pins = try Pins.load()
+        let all = try await Mojang.plan(pins)
+        let files = FileManager.default
+        let missing = all.filter { item in
+            let size = (try? files.attributesOfItem(atPath: item.path.path)[.size] as? NSNumber)?.int64Value
+            return size == nil || (item.size > 0 && size != item.size)
+        }
+        total = all.reduce(0) { $0 + $1.size }
+        downloaded = total - missing.reduce(0) { $0 + $1.size }
+        line = "Downloading Minecraft \(pins.version) from Mojang"
+        try await withThrowingTaskGroup(of: Int64.self) { group in
+            var next = missing.makeIterator()
+            for _ in 0..<8 {
+                guard let item = next.next() else { break }
+                group.addTask { try await Mojang.save(item); return item.size }
+            }
+            while let size = try await group.next() {
+                downloaded += size
+                if let item = next.next() {
+                    group.addTask { try await Mojang.save(item); return item.size }
+                }
+            }
+        }
+        downloaded = total
+    }
+
+    private func prepare() async throws {
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { phase = .preparing }
+        prepared = 0
+        line = "Getting ready…"
+        try refreshRoot()
+        let files = FileManager.default
+        let output = resourceCandidates[0]
+        try files.createDirectory(at: output, withIntermediateDirectories: true)
+        try files.createDirectory(at: SetupPaths.temp, withIntermediateDirectories: true)
+        files.createFile(atPath: SetupPaths.incomplete.path, contents: Data())
+        let memory = Double(ProcessInfo.processInfo.physicalMemory) / 1_048_576
+        let heap = Int32(min(3072, max(768, memory * 0.4)))
+        let ok: Bool = await withCheckedContinuation { done in
+            let thread = Thread {
+                let result = cryoxide_prepare(
+                    SetupPaths.root.path,
+                    SetupPaths.minecraft.path,
+                    SetupPaths.serverJar.path,
+                    output.path,
+                    SetupPaths.root.appendingPathComponent("cryoxide/host.jar").path,
+                    SetupPaths.temp.path,
+                    heap,
+                    prepareListener)
+                done.resume(returning: result)
+            }
+            thread.stackSize = 16 << 20
+            thread.qualityOfService = .userInitiated
+            thread.start()
+        }
+        if !ok {
+            throw SetupError(failure ?? "Setup stopped. The log is in Files › CryoxideMC › logs › setup.txt.")
+        }
+    }
+
+    private var failure: String?
+
+    /// The preparer's folder from the app, over any older copy (its scratch files stay).
+    private func refreshRoot() throws {
+        let files = FileManager.default
+        try files.createDirectory(at: SetupPaths.root, withIntermediateDirectories: true)
+        for name in try files.contentsOfDirectory(atPath: SetupPaths.bundledRoot.path) {
+            let target = SetupPaths.root.appendingPathComponent(name)
+            try? files.removeItem(at: target)
+            try files.copyItem(at: SetupPaths.bundledRoot.appendingPathComponent(name), to: target)
+        }
+    }
+
+    fileprivate func heard(kind: Int32, fraction: Float, line: String) {
+        switch kind {
+        case 1:
+            withAnimation(.easeOut(duration: 0.4)) { prepared = Double(fraction) }
+        case 2:
+            failure = line
+        default:
+            if !line.isEmpty { self.line = line }
+        }
+    }
+
+    private func finish() {
+        let files = FileManager.default
+        try? files.removeItem(at: SetupPaths.incomplete)
+        // Minecraft's download and the preparer's scratch: about a gigabyte no longer needed.
+        try? files.removeItem(at: SetupPaths.base)
+        Log.write("Setup finished", file: "setup.txt")
+        resumable = false
+        withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) { phase = .finished }
+    }
+}
+
+// MARK: The setup screen
+
+struct SetupView: View {
+    @ObservedObject private var setup = SetupModel.shared
+    @ObservedObject private var account = AccountModel.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var showPC = false
+    @State private var signInProblem: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 22) {
+                    header
+                    VStack(spacing: 0) {
+                        step(1, "Sign in with Microsoft", detail: account.name.map { "Signed in as \($0)" } ?? "Shows Mojang you own Minecraft: Java Edition",
+                             symbol: "person.crop.circle", state: account.name != nil ? .done : .current)
+                        Divider().padding(.leading, 60)
+                        step(2, "Download from Mojang", detail: downloadDetail,
+                             symbol: "arrow.down.circle", state: state(of: .downloading))
+                        Divider().padding(.leading, 60)
+                        step(3, "Prepare on this iPhone", detail: prepareDetail,
+                             symbol: "gearshape.2", state: state(of: .preparing))
+                    }
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    progress
+                    actions
+                    pcInstead
+                }
+                .frame(maxWidth: 620)
+                .frame(maxWidth: .infinity)
+                .padding(24)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Set up")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Close") { dismiss() }.disabled(setup.working)
+                }
+            }
+            .alert("Sign-in problem", isPresented: Binding(get: { signInProblem != nil }, set: { if !$0 { signInProblem = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(signInProblem ?? "")
+            }
+        }
+        .interactiveDismissDisabled(setup.working)
+    }
+
+    private var header: some View {
+        VStack(spacing: 8) {
+            Image(systemName: setup.phase == .finished ? "checkmark.circle.fill" : "shippingbox.fill")
+                .font(.system(size: 52, weight: .semibold))
+                .foregroundStyle(setup.phase == .finished ? Color.green : Color.orange)
+                .contentTransition(.opacity)
+                .accessibilityHidden(true)
+            Text(setup.phase == .finished ? "Minecraft is ready" : "Get Minecraft on this iPhone")
+                .font(.title2.bold())
+            Text(setup.phase == .finished
+                 ? "Open CryoxideMC again and tap Start."
+                 : "CryoxideMC downloads Minecraft: Java Edition 26.3 from Mojang and prepares it right here. No PC needed.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.top, 4)
+    }
+
+    private enum StepState { case waiting, current, working, done }
+
+    private func state(of phase: SetupModel.Phase) -> StepState {
+        let order: [SetupModel.Phase] = [.downloading, .preparing, .finished]
+        let current = order.firstIndex(of: setup.phase)
+        let mine = order.firstIndex(of: phase)!
+        if setup.phase == .finished { return .done }
+        guard let current else { return .waiting }
+        if current > mine { return .done }
+        return current == mine ? .working : .waiting
+    }
+
+    private func step(_ number: Int, _ title: String, detail: String, symbol: String, state: StepState) -> some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(state == .done ? Color.green.opacity(0.18) : state == .waiting ? Color.secondary.opacity(0.12) : Color.orange.opacity(0.18))
+                    .frame(width: 36, height: 36)
+                if state == .working {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: state == .done ? "checkmark" : symbol)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(state == .done ? Color.green : state == .waiting ? Color.secondary : Color.orange)
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.semibold))
+                Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    .contentTransition(.numericText())
+            }
+            Spacer(minLength: 0)
+            if number == 1 && account.name == nil {
+                Button {
+                    account.signingIn = true
+                    Account.shared.signIn { error in
+                        account.signingIn = false
+                        signInProblem = error
+                    }
+                } label: {
+                    if account.signingIn { ProgressView() } else { Text("Sign in") }
+                }
+                .buttonStyle(.bordered)
+                .disabled(account.signingIn)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: state)
+    }
+
+    private var downloadDetail: String {
+        guard setup.total > 0 else { return "About 1 GB: the game, its libraries, textures and sounds" }
+        let format = ByteCountFormatter()
+        format.countStyle = .file
+        return "\(format.string(fromByteCount: setup.downloaded)) of \(format.string(fromByteCount: setup.total))"
+    }
+
+    private var prepareDetail: String {
+        switch setup.phase {
+        case .preparing: return "\(Int(setup.prepared * 100))% · runs once, can take a while"
+        case .finished: return "Done"
+        default: return "Runs once. Keep CryoxideMC open while it works."
+        }
+    }
+
+    @ViewBuilder private var progress: some View {
+        if setup.working {
+            VStack(alignment: .leading, spacing: 8) {
+                ProgressView(value: setup.phase == .downloading
+                             ? (setup.total > 0 ? Double(setup.downloaded) / Double(setup.total) : 0)
+                             : setup.prepared)
+                    .tint(.orange)
+                Text(setup.line)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Label("Keep CryoxideMC open and your iPhone charging. Leaving the app pauses setup.", systemImage: "bolt.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+        if case .failed(let message) = setup.phase {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.footnote)
+                .foregroundStyle(.red)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if setup.phase == .finished {
+            Button {
+                // The game starts when the app opens with its files: a fresh start.
+                exit(0)
+            } label: {
+                Label("Close CryoxideMC", systemImage: "arrow.clockwise")
+                    .font(.headline)
+                    .frame(minWidth: 240)
+                    .padding(.vertical, 4)
+            }
+            .prominentButton()
+            .controlSize(.large)
+            Text("Then open it again from your Home Screen.").font(.footnote).foregroundStyle(.secondary)
+        } else {
+            Button {
+                setup.start()
+            } label: {
+                Label(setup.resumable ? "Continue setup" : "Start setup", systemImage: "arrow.down.circle.fill")
+                    .font(.headline)
+                    .frame(minWidth: 240)
+                    .padding(.vertical, 4)
+            }
+            .prominentButton()
+            .controlSize(.large)
+            .disabled(setup.working || account.name == nil)
+        }
+    }
+
+    private var pcInstead: some View {
+        DisclosureGroup(isExpanded: $showPC) {
+            Text("""
+            On a computer, prepare the game with Horizon's launcher, then copy its 26.3 folder (the one \
+            with horizon-resources.json inside) into Files › On My iPhone › CryoxideMC, and open CryoxideMC again.
+            """)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(.top, 6)
+        } label: {
+            Text("Have a PC? Copy the game files instead").font(.footnote.weight(.medium))
+        }
+        .tint(.secondary)
+    }
+}

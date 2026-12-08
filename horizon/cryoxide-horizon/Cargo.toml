@@ -12,3 +12,5 @@ crate-type = ["staticlib"]
 [dependencies]
 horizon-game = { path = "../horizon-game", default-features = false, features = ["audio", "controllers"] }
 horizon-client = { path = "../horizon-client", default-features = false }
+# First-launch setup on the phone: Horizon's own preparer, its Java run in the app.
+horizon-prepare = { path = "../horizon-prepare" }

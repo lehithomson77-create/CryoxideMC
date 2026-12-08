@@ -10,3 +10,8 @@ bool cryoxide_at_title(void);
 bool cryoxide_set_account(const char *name, const char *uuid, const char *token);
 /// Signed out.
 void cryoxide_clear_account(void);
+/// First-launch setup (Setup.swift): Horizon's preparer, its Java run in the app. kind 0 is a
+/// log line, 1 the fraction done, 2 the error that stopped it.
+bool cryoxide_prepare(const char *root, const char *minecraft, const char *server_jar,
+                      const char *output, const char *host_jar, const char *temp, int max_heap_mb,
+                      void (*listener)(int kind, float fraction, const char *text));

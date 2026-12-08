@@ -99,6 +99,22 @@ grep -q 'cryoxide::started' "$ls" || perl -0pi -e 's|(    pub\(super\) fn resume
 grep -q 'cryoxide_waiting' "$ls" || perl -0pi -e 's|(            App::Loading\(loading\) => \{\n)(                loading\.about_to_wait\(event_loop\);\n)|$1                // cryoxide_waiting: on iPhone, check for Start ten times a second, then open\n                // the window that resumed skipped.\n                #[cfg(target_os = "ios")]\n                {\n                    if !super::cryoxide::started() {\n                        event_loop.set_control_flow(ControlFlow::WaitUntil(\n                            Instant::now() + Duration::from_millis(100),\n                        ));\n                        return;\n                    }\n                    if loading.window.is_none() {\n                        loading.resumed(event_loop);\n                    }\n                }\n$2|' "$ls"
 [ "$(grep -c 'cryoxide::started' "$ls")" -ge 2 ] || { echo "apply.sh: the loading screen has changed" >&2; exit 1; }
 
+# 13. Setup on iPhone with no PC: Horizon's preparer runs inside the app. iPhone apps can't
+#     start programs, so its `java` processes and exporter worker JVMs become calls into the
+#     app's one Java VM (OpenJDK Mobile, Zero interpreter, no JIT): jvm_ios.rs and
+#     worker_ios.rs. The data generator runs from the extracted server jar with an absolute
+#     output folder, as the process's working directory can't follow each step.
+hp="$H/crates/horizon-prepare/src"
+cp "$here/files/jvm_ios.rs" "$hp/jvm_ios.rs"
+cp "$here/files/worker_ios.rs" "$hp/worker_ios.rs"
+grep -q 'worker_ios.rs' "$hp/lib.rs" || perl -0pi -e 's|\nmod worker;\n|\n#[cfg(not(target_os = "ios"))]\nmod worker;\n#[cfg(target_os = "ios")]\n#[path = "worker_ios.rs"]\nmod worker;\n#[cfg(target_os = "ios")]\npub mod jvm_ios;\n|' "$hp/lib.rs"
+grep -q 'worker_ios.rs' "$hp/lib.rs" || { echo "apply.sh: horizon-prepare's modules have changed" >&2; exit 1; }
+grep -q 'jvm_ios::jdk' "$hp/java.rs" || perl -0pi -e 's|(fn find_tools\(major: i64, more: &\[PathBuf\], compiler: bool\) -> Result<Jdk, String> \{\n)|$1    #[cfg(target_os = "ios")]\n    return crate::jvm_ios::jdk(compiler);\n|' "$hp/java.rs"
+grep -q 'jvm_ios::java' "$hp/java.rs" || perl -0pi -e 's|(    pub fn java\(&self, args: &\[String\], cwd: Option<&Path>, log: &fs::File\) -> Result<\(\), String> \{\n)|$1        #[cfg(target_os = "ios")]\n        return crate::jvm_ios::java(args, cwd, log);\n|' "$hp/java.rs"
+[ "$(grep -c 'jvm_ios::' "$hp/java.rs")" = 2 ] || { echo "apply.sh: horizon-prepare's java.rs has changed" >&2; exit 1; }
+grep -q 'server_from_client || cfg!(target_os = "ios")' "$hp/lib.rs" || perl -0pi -e 's#(            let args = if run\.server_from_client) \{\n(                vec!\[\n                    "-cp"\.into\(\),\n                    run\.server_classpath\.clone\(\),\n                    "net\.minecraft\.data\.Main"\.into\(\),\n                    "--reports"\.into\(\),\n                    "--output"\.into\(\),\n)                    "out"\.into\(\),#$1 || cfg!(target_os = "ios") {\n$2                    arg(&datagen.join("out")),#' "$hp/lib.rs"
+grep -q 'server_from_client || cfg!(target_os = "ios")' "$hp/lib.rs" || { echo "apply.sh: the data generator step has changed" >&2; exit 1; }
+
 # 8. CryoxideMC's own crate, the static library the app links, in the workspace.
 rm -rf "$H/crates/cryoxide-horizon"
 cp -R "$here/cryoxide-horizon" "$H/crates/cryoxide-horizon"
