@@ -1,6 +1,6 @@
-// CryoxideMC: starts Horizon. Horizon's own window becomes the app, with its real
-// title screen, menus and game. The launcher (Launcher.swift) is laid over it when
-// the app opens; Start fades it away and leaves you on Horizon's title screen.
+// CryoxideMC: the launcher opens first (Launcher.swift, in its own window). Horizon starts
+// underneath but opens no window and loads nothing until Start; then its real title
+// screen, menus and game take over.
 import Foundation
 
 import UIKit

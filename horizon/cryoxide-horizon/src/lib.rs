@@ -47,6 +47,13 @@ pub unsafe extern "C" fn cryoxide_horizon_main(args: *const c_char) -> i32 {
     0
 }
 
+/// The launcher's Start: Horizon opens its window and loads the game (it waits until then).
+#[unsafe(no_mangle)]
+pub extern "C" fn cryoxide_start() {
+    #[cfg(target_os = "ios")]
+    horizon_client::game::cryoxide::start();
+}
+
 /// Whether Horizon is at its title screen.
 #[unsafe(no_mangle)]
 pub extern "C" fn cryoxide_at_title() -> bool {

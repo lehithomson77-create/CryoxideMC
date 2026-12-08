@@ -1,7 +1,7 @@
 // CryoxideMC's launcher: the screen you see when you open the app. Play (a big Start
 // button), Account (Microsoft sign-in), settings behind the gear with the version along
-// the bottom, and the ad. Horizon starts behind it straight away; Start fades the
-// launcher out and leaves you on Horizon's own Minecraft title screen.
+// the bottom, and the ad. Horizon doesn't open or load anything until Start; then the
+// launcher fades out and Horizon's own Minecraft title screen comes up.
 import GoogleMobileAds
 import SwiftUI
 import UIKit
@@ -13,40 +13,38 @@ public func cryoxideTitleChanged(_ atTitle: Bool) {}
 // MARK: Laying the launcher over Horizon's window
 
 enum LauncherOverlay {
-    private static var host: UIViewController?
+    private static var window: UIWindow?
 
-    /// Shows the launcher over Horizon as soon as Horizon's window exists.
+    /// Shows the launcher in its own window, on top, as soon as the app has a screen.
+    /// Horizon waits behind it with no window of its own until Start.
     static func showWhenReady() {
         DispatchQueue.main.async {
-            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-            guard let window = windows.first(where: \.isKeyWindow) ?? windows.first,
-                  let root = window.rootViewController else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { showWhenReady() }
+            guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { showWhenReady() }
                 return
             }
             MobileAds.shared.start(completionHandler: nil)
             let hosting = UIHostingController(rootView: LauncherView().tint(.orange))
             hosting.view.backgroundColor = .systemBackground
-            root.addChild(hosting)
-            hosting.view.frame = root.view.bounds
-            hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            root.view.addSubview(hosting.view)
-            hosting.didMove(toParent: root)
-            host = hosting
+            let window = UIWindow(windowScene: scene)
+            window.windowLevel = .normal + 1
+            window.rootViewController = hosting
+            window.makeKeyAndVisible()
+            self.window = window
         }
     }
 
-    /// Start: the launcher fades away, leaving Horizon's title screen.
+    /// Start: Horizon opens its window and loads the game under the launcher, which then
+    /// fades away.
     static func start() {
-        guard let host else { return }
-        UIView.animate(withDuration: 0.5, delay: 0, options: [.curveEaseInOut]) {
-            host.view.alpha = 0
-            host.view.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
+        guard let window else { return }
+        cryoxide_start()
+        UIView.animate(withDuration: 0.5, delay: 0.35, options: [.curveEaseInOut]) {
+            window.alpha = 0
+            window.rootViewController?.view.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
         } completion: { _ in
-            host.willMove(toParent: nil)
-            host.view.removeFromSuperview()
-            host.removeFromParent()
-            self.host = nil
+            window.isHidden = true
+            self.window = nil
         }
     }
 }
