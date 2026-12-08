@@ -240,17 +240,30 @@ jobs:
       - name: Build the app (unsigned)
         working-directory: app
         run: |
-          set -o pipefail
+          set -euo pipefail
           xcodegen generate
           xcodebuild -project CryoxideMC.xcodeproj -scheme CryoxideMC -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            build 2>&1 | tee ../xcode.log | grep -E "error:|ld: |Undefined symbols|BUILD (SUCCEEDED|FAILED)" || true
-          test -d build/Build/Products/Release-iphoneos/CryoxideMC.app
+            build > ../xcode.log 2>&1
+          grep -E "error:|ld: |Undefined symbols|BUILD (SUCCEEDED|FAILED)" ../xcode.log || true
+
+          APP="build/Build/Products/Release-iphoneos/CryoxideMC.app"
+          test -d "$APP"
+          test -f "$APP/Info.plist"
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          test -n "$EXECUTABLE"
+          test -f "$APP/$EXECUTABLE"
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          test "$BUNDLE_ID" = "com.cryoxidemc.org"
+
+          rm -rf Payload
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/CryoxideMC.app Payload/
-          zip -qry ../CryoxideMC.ipa Payload
+          cp -R "$APP" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload ../CryoxideMC.ipa
+          unzip -t ../CryoxideMC.ipa
+          unzip -Z1 ../CryoxideMC.ipa | grep -Fx "Payload/CryoxideMC.app/Info.plist"
           ls -lh ../CryoxideMC.ipa
 
       - name: Publish a release
