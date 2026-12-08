@@ -2,15 +2,14 @@
   "fill-specializations": [
     {
       "value": {
-        "linear-gradient": [
-          "srgb:0.98824,0.98824,0.98824,1.00000",
-          "srgb:0.89412,0.90196,0.91765,1.00000"
-        ]
+        "solid": "srgb:0.71765,0.25490,0.05490,1.00000"
       }
     },
     {
       "appearance": "dark",
-      "value": "system-dark"
+      "value": {
+        "solid": "srgb:0.36078,0.12549,0.02745,1.00000"
+      }
     }
   ],
   "groups": [
