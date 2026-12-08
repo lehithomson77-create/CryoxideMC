@@ -50,6 +50,7 @@ cd mobile
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 bash configure \
   --with-conf-name=ios-aarch64-zero-release \
+  --with-jvm-variants=zero \
   --disable-warnings-as-errors \
   --openjdk-target=aarch64-macos-ios \
   --with-sysroot="$sdk" \
