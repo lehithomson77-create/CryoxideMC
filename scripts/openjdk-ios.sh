@@ -109,16 +109,21 @@ echo "::group::Java home (jlink)"
 # java.base carries the files Java reads from its home: time zones, security, configuration.
 libs=$work/base-libs
 mkdir -p "$libs"
-rsync -a --exclude '*.a' --exclude '*.dylib' --exclude '*.dSYM' --exclude 'server/' \
+# -L: the exploded image's files are symlinks into the build tree; copy what they point to.
+rsync -aL --exclude '*.a' --exclude '*.dylib' --exclude '*.dSYM' --exclude 'server/' \
   --exclude 'zero/' --exclude 'client/' --exclude 'src.zip' --exclude 'ct.sym' \
-  --exclude 'modules' "$jdk/lib/" "$libs/"
+  --exclude 'modules' "$jdk/lib/" "$libs/" || [ $? = 23 ]
+conf=$work/base-conf
+rsync -aL "$jdk/conf/" "$conf/" || [ $? = 23 ]
+find "$libs" "$conf" -type l -delete
+ls -la "$libs" "$conf"
 mkdir -p "$work/jmods"
 picked=()
 for module in $MODULES; do
   [ -d "$jdk/modules/$module" ] || { echo "skipping $module (not built)"; continue; }
   extra=()
   if [ "$module" = java.base ]; then
-    extra=(--libs "$libs" --config "$jdk/conf")
+    extra=(--libs "$libs" --config "$conf")
   fi
   "$jmod" create --class-path "$jdk/modules/$module" --target-platform ios-aarch64 \
     ${extra[@]+"${extra[@]}"} "$work/jmods/$module.jmod"
