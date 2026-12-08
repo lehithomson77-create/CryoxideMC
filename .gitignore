@@ -17,3 +17,4 @@ app/Resources/Licenses/Java-*.txt
 /openjdk-out
 /prepare-root
 /prepared
+__pycache__/
