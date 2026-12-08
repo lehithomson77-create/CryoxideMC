@@ -94,6 +94,9 @@ echo "::group::Java home (jlink)"
 # makes static libraries makes no build JDK, so build one from the same sources.
 echo "::endgroup::"
 echo "::group::macOS JDK of the same version (for jlink)"
+# Without symbol_keeper.cpp: it names the class-library natives a static iPhone libjvm needs,
+# which a normal macOS libjvm.dylib doesn't link with.
+rm -f "$work/mobile/src/hotspot/os/bsd/symbol_keeper.cpp"
 (cd "$work/mobile" && bash configure --with-conf-name=macos-aarch64 --disable-warnings-as-errors \
   --with-native-debug-symbols=none >/dev/null && make LOG=warn CONF=macos-aarch64 jdk-image)
 host_jdk=$work/mobile/build/macos-aarch64/images/jdk
