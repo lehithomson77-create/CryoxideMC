@@ -17,6 +17,29 @@
       "name": "Gear",
       "layers": [
         {
+          "name": "gear-white",
+          "image-name": "gear-white.png",
+          "glass": false,
+          "hidden": false,
+          "opacity": 1,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          },
+          "hidden-specializations": [
+            {
+              "value": true
+            },
+            {
+              "appearance": "dark",
+              "value": false
+            }
+          ]
+        },
+        {
           "name": "gear",
           "image-name": "gear.png",
           "glass": false,
@@ -28,7 +51,16 @@
               0,
               0
             ]
-          }
+          },
+          "hidden-specializations": [
+            {
+              "value": false
+            },
+            {
+              "appearance": "dark",
+              "value": true
+            }
+          ]
         }
       ],
       "lighting": "individual",

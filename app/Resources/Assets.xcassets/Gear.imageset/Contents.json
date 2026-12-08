@@ -1,5 +1,25 @@
 {
-  "images" : [ { "filename" : "gear.png", "idiom" : "universal" } ],
-  "info" : { "author" : "xcode", "version" : 1 },
-  "properties" : { "preserves-vector-representation" : false }
+  "images": [
+    {
+      "filename": "gear.png",
+      "idiom": "universal"
+    },
+    {
+      "filename": "gear-dark.png",
+      "idiom": "universal",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  },
+  "properties": {
+    "preserves-vector-representation": false
+  }
 }
