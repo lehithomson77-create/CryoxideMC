@@ -53,6 +53,24 @@ new="#if defined(__APPLE__) && defined(AARCH64) && !defined(__ENVIRONMENT_IPHONE
 if old not in s: raise SystemExit("OpenJDK MACOS_AARCH64_ONLY definition not found")
 open(p,"w").write(s.replace(old,new,1))
 PY
+# The target's platform headers still define MACOS_AARCH64 for iOS. Guard every
+# W^X block explicitly: the declarations, inline definitions, and callers must agree.
+python3 - <<'PY'
+from pathlib import Path
+root=Path("mobile/src/hotspot")
+old="#ifdef MACOS_AARCH64"
+new="#if defined(MACOS_AARCH64) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)"
+changed=[]
+for p in root.rglob("*"):
+    if p.is_file() and p.suffix in (".hpp", ".cpp", ".inline.hpp"):
+        s=p.read_text()
+        if old in s:
+            p.write_text(s.replace(old,new))
+            changed.append(str(p))
+if not changed:
+    raise SystemExit("No MACOS_AARCH64 guards found to patch")
+print("iOS-excluded W^X guards in", len(changed), "HotSpot files")
+PY
 # This name is a Java capability accessor, not a native JNI entry point; retaining it
 # as an extern in symbol_keeper creates an undefined reference in the iOS link.
 sed -i '' '/Java_sun_nio_fs_UnixNativeDispatcher_fchmodatNoFollowSupported0/d' mobile/src/hotspot/os/bsd/symbol_keeper.cpp
