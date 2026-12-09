@@ -299,6 +299,17 @@ final class SetupModel: ObservableObject {
             try? files.removeItem(at: target)
             try files.copyItem(at: SetupPaths.bundledRoot.appendingPathComponent(name), to: target)
         }
+        let magic = Data([0xCA, 0xFE, 0xBA, 0xBE])
+        if let walk = files.enumerator(at: SetupPaths.root, includingPropertiesForKeys: nil) {
+            for case let url as URL in walk where url.pathExtension == "class" {
+                guard let h = try? FileHandle(forUpdating: url) else { continue }
+                defer { try? h.close() }
+                if (try? h.read(upToCount: 4)) == Data(count: 4) {
+                    try h.seek(toOffset: 0)
+                    try h.write(contentsOf: magic)
+                }
+            }
+        }
     }
 
     fileprivate func heard(kind: Int32, fraction: Float, line: String) {
