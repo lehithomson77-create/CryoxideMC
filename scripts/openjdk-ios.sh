@@ -59,7 +59,7 @@ python3 - <<'PY'
 from pathlib import Path
 root=Path("mobile/src/hotspot")
 old="#ifdef MACOS_AARCH64"
-new="#if defined(MACOS_AARCH64) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)"
+new="#if 0 // disabled: macOS W^X is not used by iOS Zero"
 changed=[]
 for p in root.rglob("*"):
     if p.is_file() and p.suffix in (".hpp", ".cpp", ".inline.hpp"):
