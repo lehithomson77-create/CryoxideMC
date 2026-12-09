@@ -59,7 +59,7 @@ python3 - <<'PY'
 from pathlib import Path
 root=Path("mobile/src/hotspot")
 old="#ifdef MACOS_AARCH64"
-new="#if 0 // disabled: macOS W^X is not used by iOS Zero"
+new="#if defined(MACOS_AARCH64) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)"
 changed=[]
 for p in root.rglob("*"):
     if p.is_file() and p.suffix in (".hpp", ".cpp", ".inline.hpp"):
@@ -67,6 +67,14 @@ for p in root.rglob("*"):
         if old in s:
             p.write_text(s.replace(old,new))
             changed.append(str(p))
+# thread.inline.hpp uses an Apple/AArch64 guard rather than MACOS_AARCH64.
+p=Path("mobile/src/hotspot/share/runtime/thread.inline.hpp")
+s=p.read_text()
+old_inline="#if defined(__APPLE__) && defined(AARCH64)"
+new_inline="#if defined(__APPLE__) && defined(AARCH64) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)"
+if old_inline not in s:
+    raise SystemExit("OpenJDK thread.inline.hpp W^X guard not found")
+p.write_text(s.replace(old_inline, new_inline, 1))
 if not changed:
     raise SystemExit("No MACOS_AARCH64 guards found to patch")
 print("iOS-excluded W^X guards in", len(changed), "HotSpot files")
