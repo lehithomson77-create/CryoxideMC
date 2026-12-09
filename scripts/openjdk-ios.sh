@@ -43,6 +43,19 @@ git -C mobile fetch -q --depth 1 "$MOBILE_REPO" "$MOBILE_SHA"
 git -C mobile checkout -q FETCH_HEAD
 curl -fsSL -o mobile/src/hotspot/os/bsd/symbol_keeper.cpp \
   "https://raw.githubusercontent.com/openjdk-mobile/ios-tools/$TOOLS_SHA/openjdk-ext/src/hotspot/symbol_keeper.cpp"
+# OpenJDK labels every Apple ARM64 target as MACOS_AARCH64, which incorrectly enables
+# macOS W^X/JIT entry code on iOS Zero. Keep that code out of the iOS build.
+python3 - <<'PY'
+p="mobile/src/hotspot/share/utilities/macros.hpp"
+s=open(p).read()
+old="#if defined(__APPLE__) && defined(AARCH64)\n#define MACOS_AARCH64 1"
+new="#if defined(__APPLE__) && defined(AARCH64) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)\n#define MACOS_AARCH64 1"
+if old not in s: raise SystemExit("OpenJDK MACOS_AARCH64 guard not found")
+open(p,"w").write(s.replace(old,new,1))
+PY
+# This name is a Java capability accessor, not a native JNI entry point; retaining it
+# as an extern in symbol_keeper creates an undefined reference in the iOS link.
+sed -i '' '/Java_sun_nio_fs_UnixNativeDispatcher_fchmodatNoFollowSupported0/d' mobile/src/hotspot/os/bsd/symbol_keeper.cpp
 echo "::endgroup::"
 
 echo "::group::configure"
