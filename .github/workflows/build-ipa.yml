@@ -202,6 +202,21 @@ jobs:
           name: prepare-root
           path: app/prepare-root
 
+      - name: Hide Java class headers from signing apps
+        run: |
+          # Every Java .class file starts with CAFEBABE, the same 4 bytes as a fat Mach-O.
+          # Signing apps (zsign: Feather, ESign...) try to sign each one as a binary and crash,
+          # which shows up as "modified or damaged". Blank those 4 bytes here; Setup.swift
+          # puts them back when it copies prepare-root out of the app on first launch.
+          find app/prepare-root -name '*.class' | while read -r f; do
+            printf '\0\0\0\0' | dd of="$f" bs=1 count=4 conv=notrunc 2>/dev/null
+          done
+          left=$(find app/prepare-root -type f | while read -r f; do
+            [ "$(head -c4 "$f" | xxd -p)" = "cafebabe" ] && echo "$f"
+          done | wc -l | tr -d ' ')
+          echo "Files in prepare-root still starting with CAFEBABE: $left"
+          test "$left" -eq 0
+
       - name: Link settings for Xcode
         run: |
           mkdir -p app/rust-out app/jdk
