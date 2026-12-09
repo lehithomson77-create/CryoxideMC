@@ -48,9 +48,9 @@ curl -fsSL -o mobile/src/hotspot/os/bsd/symbol_keeper.cpp \
 python3 - <<'PY'
 p="mobile/src/hotspot/share/utilities/macros.hpp"
 s=open(p).read()
-old="#if defined(__APPLE__) && defined(AARCH64)\n#define MACOS_AARCH64 1"
-new="#if defined(__APPLE__) && defined(AARCH64) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)\n#define MACOS_AARCH64 1"
-if old not in s: raise SystemExit("OpenJDK MACOS_AARCH64 guard not found")
+old="#define MACOS_AARCH64_ONLY(x) MACOS_ONLY(AARCH64_ONLY(x))\n#if defined(__APPLE__) && defined(AARCH64)\n#define MACOS_AARCH64 1\n#endif"
+new="#if defined(__APPLE__) && defined(AARCH64) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)\n#define MACOS_AARCH64_ONLY(x) x\n#define MACOS_AARCH64 1\n#else\n#define MACOS_AARCH64_ONLY(x)\n#endif"
+if old not in s: raise SystemExit("OpenJDK MACOS_AARCH64_ONLY definition not found")
 open(p,"w").write(s.replace(old,new,1))
 PY
 # This name is a Java capability accessor, not a native JNI entry point; retaining it
