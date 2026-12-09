@@ -199,6 +199,11 @@ final class SetupModel: ObservableObject {
     /// Setup ran before and was cut short: the button says Continue.
     @Published var resumable = FileManager.default.fileExists(atPath: SetupPaths.base.path)
 
+    init() {
+        SetupDiag.watchMemoryWarnings()
+        if let failure = SetupGuard.lastRunFailure() { phase = .failed(failure) }
+    }
+
     var working: Bool { phase == .downloading || phase == .preparing }
 
     func start() {
@@ -211,8 +216,13 @@ final class SetupModel: ObservableObject {
         Log.write("Setup started (build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))", file: "setup.txt")
         Task {
             do {
+                SetupGuard.begin("Downloading Minecraft files")
                 try await download()
+                SetupGuard.begin("Step 3: preparing game files")
+                SetupDiag.mem("before prepare")
                 try await prepare()
+                SetupDiag.mem("after prepare")
+                SetupGuard.finish()
                 finish()
             } catch {
                 Log.write("Setup stopped: \(error.localizedDescription)", file: "setup.txt")
