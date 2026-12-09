@@ -43,41 +43,39 @@ git -C mobile fetch -q --depth 1 "$MOBILE_REPO" "$MOBILE_SHA"
 git -C mobile checkout -q FETCH_HEAD
 curl -fsSL -o mobile/src/hotspot/os/bsd/symbol_keeper.cpp \
   "https://raw.githubusercontent.com/openjdk-mobile/ios-tools/$TOOLS_SHA/openjdk-ext/src/hotspot/symbol_keeper.cpp"
-# OpenJDK labels every Apple ARM64 target as MACOS_AARCH64, which incorrectly enables
-# macOS W^X/JIT entry code on iOS Zero. Keep that code out of the iOS build.
-python3 - <<'PY'
-p="mobile/src/hotspot/share/utilities/macros.hpp"
-s=open(p).read()
-old="#define MACOS_AARCH64_ONLY(x) MACOS_ONLY(AARCH64_ONLY(x))\n#if defined(__APPLE__) && defined(AARCH64)\n#define MACOS_AARCH64 1\n#endif"
-new="#if defined(__APPLE__) && defined(AARCH64) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)\n#define MACOS_AARCH64_ONLY(x) x\n#define MACOS_AARCH64 1\n#else\n#define MACOS_AARCH64_ONLY(x)\n#endif"
-if old not in s: raise SystemExit("OpenJDK MACOS_AARCH64_ONLY definition not found")
-open(p,"w").write(s.replace(old,new,1))
-PY
-# The target's platform headers still define MACOS_AARCH64 for iOS. Guard every
-# W^X block explicitly: the declarations, inline definitions, and callers must agree.
+# OpenJDK labels every Apple ARM64 target as MACOS_AARCH64, which enables macOS W^X/JIT code
+# (WXMode, Thread::init_wx, os::current_thread_enable_wx, ThreadWXEnable, ...) on iOS Zero.
+# Zero makes no machine code, and its os_cpu layer lacks DefaultWXWriteMode and
+# os::thread_wx_enable_write_impl, so keep the whole W^X feature out of the iOS build.
+#
+# iOS is detected by either __IOS__ (passed by OpenJDK's configure for the iOS target,
+# CFLAGS_OS_DEF_JVM in flags-cflags.m4) or clang's __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__
+# (clang infers the iOS platform from -isysroot <iPhoneOS.sdk>). Either one excludes W^X;
+# macOS builds define neither and keep W^X unchanged.
+#
+# Fix it at the source of truth: MACOS_AARCH64 / MACOS_AARCH64_ONLY (macros.hpp), plus the
+# three places that use a raw __APPLE__ && AARCH64 test instead of MACOS_AARCH64, so the
+# declarations (thread.hpp, os.hpp), inline definitions (thread.inline.hpp), the zero os_cpu
+# definition (os_bsd_zero.cpp) and every MACOS_AARCH64_ONLY caller always agree.
 python3 - <<'PY'
 from pathlib import Path
 root=Path("mobile/src/hotspot")
-old="#ifdef MACOS_AARCH64"
-new="#if defined(MACOS_AARCH64) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)"
-changed=[]
-for p in root.rglob("*"):
-    if p.is_file() and p.suffix in (".hpp", ".cpp", ".inline.hpp"):
-        s=p.read_text()
-        if old in s:
-            p.write_text(s.replace(old,new))
-            changed.append(str(p))
-# thread.inline.hpp uses an Apple/AArch64 guard rather than MACOS_AARCH64.
-p=Path("mobile/src/hotspot/share/runtime/thread.inline.hpp")
-s=p.read_text()
-old_inline="#if defined(__APPLE__) && defined(AARCH64)"
-new_inline="#if defined(__APPLE__) && defined(AARCH64) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)"
-if old_inline not in s:
-    raise SystemExit("OpenJDK thread.inline.hpp W^X guard not found")
-p.write_text(s.replace(old_inline, new_inline, 1))
-if not changed:
-    raise SystemExit("No MACOS_AARCH64 guards found to patch")
-print("iOS-excluded W^X guards in", len(changed), "HotSpot files")
+def patch(rel, old, new, count=1):
+    p=root/rel
+    s=p.read_text()
+    if s.count(old)!=count:
+        raise SystemExit(f"{rel}: expected {count} occurrence(s) of {old!r}, found {s.count(old)}")
+    p.write_text(s.replace(old,new))
+patch("share/utilities/macros.hpp",
+  "#define MACOS_AARCH64_ONLY(x) MACOS_ONLY(AARCH64_ONLY(x))\n#if defined(__APPLE__) && defined(AARCH64)\n#define MACOS_AARCH64 1\n#endif",
+  "#if defined(__IOS__) || defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)\n#define OXIDE_IOS_TARGET 1\n#endif\n#if defined(__APPLE__) && defined(AARCH64) && !defined(OXIDE_IOS_TARGET)\n#define MACOS_AARCH64_ONLY(x) x\n#define MACOS_AARCH64 1\n#else\n#define MACOS_AARCH64_ONLY(x)\n#endif")
+patch("share/runtime/thread.inline.hpp",
+  "#if defined(__APPLE__) && defined(AARCH64)\n", "#ifdef MACOS_AARCH64\n")
+patch("share/runtime/thread.inline.hpp",
+  "#endif // __APPLE__ && AARCH64", "#endif // MACOS_AARCH64")
+patch("os_cpu/bsd_zero/os_bsd_zero.cpp",
+  "#if defined(AARCH64) && defined(__APPLE__)\n", "#ifdef MACOS_AARCH64\n")
+print("W^X excluded from iOS HotSpot via MACOS_AARCH64")
 PY
 # This name is a Java capability accessor, not a native JNI entry point; retaining it
 # as an extern in symbol_keeper creates an undefined reference in the iOS link.
