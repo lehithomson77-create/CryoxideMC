@@ -78,6 +78,9 @@ final class AccountModel: ObservableObject {
         Account.shared.onChange = { [weak self] in
             self?.name = Account.shared.name
             self?.uuid = Account.shared.uuid
+            if Account.shared.name == nil {
+                Task { @MainActor in FriendsModel.shared.clearSession() }
+            }
         }
     }
 }
@@ -272,7 +275,7 @@ struct SettingsSheet: View {
             List {
                 Section("App") {
                     NavigationLink { StorageManagerView() } label: { Label("Storage & Logs", systemImage: "internaldrive.fill") }
-                    ShareLink(item: SetupDiag.combinedLogURL()) {
+                    ShareLink(item: SetupLogExport(), preview: SharePreview("CryoxideMC Setup Log")) {
                         Label("Share setup log", systemImage: "square.and.arrow.up")
                     }
                     Button {

@@ -152,6 +152,7 @@ impl Vm {
             .unwrap()
             .clone()
             .ok_or("CryoxideMC didn't set up Java")?;
+        eprintln!("[jvm_ios] Vm::create host_jar={host_jar}");
         options.insert(0, format!("-Djava.class.path={host_jar}"));
         options.extend(
             [
@@ -185,14 +186,17 @@ impl Vm {
             options: raw.as_mut_ptr(),
             ignore_unrecognized: 1,
         };
+        eprintln!("[jvm_ios] calling loadfunctions() with {} options", raw.len());
         // SAFETY: takes nothing, only prints.
         unsafe { loadfunctions() };
+        eprintln!("[jvm_ios] calling JNI_CreateJavaVM");
         let mut vm = std::ptr::null_mut();
         let mut env = std::ptr::null_mut();
         // SAFETY: the arguments live until the call returns; the VM copies what it keeps.
         let status = unsafe {
             JNI_CreateJavaVM(&mut vm, &mut env, &mut args as *mut VmInitArgs as *mut c_void)
         };
+        eprintln!("[jvm_ios] JNI_CreateJavaVM returned status={status} env_null={}", env.is_null());
         if status != 0 || env.is_null() {
             return Err(format!("Java couldn't start in CryoxideMC (JNI error {status})"));
         }
@@ -207,6 +211,7 @@ impl Vm {
                 this.function(FIND_CLASS);
             this.host = find_class(env, c"dev/cryoxide/prepare/Host".as_ptr());
             this.exception("loading CryoxideMC's Java host")?;
+            eprintln!("[jvm_ios] FindClass(dev/cryoxide/prepare/Host) ok");
             let get_static: unsafe extern "C" fn(
                 *mut c_void,
                 JObject,
@@ -220,6 +225,7 @@ impl Vm {
                 c"(Ljava/lang/String;)Ljava/lang/String;".as_ptr(),
             );
             this.exception("finding Host.call")?;
+            eprintln!("[jvm_ios] GetStaticMethodID(Host.call) ok");
         }
         Ok(this)
     }
@@ -244,6 +250,9 @@ impl Vm {
         if request.iter().any(|f| f.contains('\u{1f}') || f.contains('\0')) {
             return Err("a Java argument CryoxideMC can't pass".into());
         }
+        let cmd = request.first().map(String::as_str).unwrap_or("?");
+        let arg1 = request.get(1).map(String::as_str).unwrap_or("");
+        eprintln!("[jvm_ios] Host.call({cmd}, {arg1}) starting");
         let joined = CString::new(request.join("\u{1f}")).map_err(|e| e.to_string())?;
         // SAFETY: as in `create`; the string from Java is released before its local ref.
         unsafe {

@@ -70,12 +70,16 @@ final class FriendsModel: ObservableObject {
     }
 
     var configuredURL: URL? {
-        let trimmed = serviceURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = serviceURLString.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
+        guard !trimmed.isEmpty else { return nil }
+        if !trimmed.contains("://") {
+            trimmed = "https://" + trimmed
+        }
+        guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http" else {
+              (scheme == "https" || scheme == "http"),
+              let host = url.host, !host.isEmpty else {
             return nil
         }
         return url
@@ -411,8 +415,13 @@ struct FriendsTab: View {
             HStack {
                 Button("Save & Connect") {
                     model.serviceURLString = urlDraft
-                    editingServer = false
-                    Task { await model.refresh() }
+                    if model.configuredURL == nil {
+                        model.errorMessage = "Enter a valid URL (for example, https://cryoxidemc-friends.yourname.workers.dev)."
+                    } else {
+                        model.errorMessage = nil
+                        editingServer = false
+                        Task { await model.refresh() }
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(urlDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

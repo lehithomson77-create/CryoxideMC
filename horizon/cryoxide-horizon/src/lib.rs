@@ -130,14 +130,22 @@ pub unsafe extern "C" fn cryoxide_prepare(
         std::path::PathBuf::from(text(output)),
     );
     #[cfg(target_os = "ios")]
-    horizon_prepare::jvm_ios::configure(
-        &text(host_jar),
-        vec![
-            format!("-Xmx{}m", max_heap_mb.max(512)),
-            format!("-Djava.io.tmpdir={}", text(temp)),
-            format!("-Duser.home={}", root.display()),
-        ],
-    );
+    {
+        let hs_err = output
+            .parent()
+            .unwrap_or(root.as_path())
+            .join("logs")
+            .join("hs_err.log");
+        horizon_prepare::jvm_ios::configure(
+            &text(host_jar),
+            vec![
+                format!("-Xmx{}m", max_heap_mb.max(512)),
+                format!("-Djava.io.tmpdir={}", text(temp)),
+                format!("-Duser.home={}", root.display()),
+                format!("-XX:ErrorFile={}", hs_err.display()),
+            ],
+        );
+    }
     #[cfg(not(target_os = "ios"))]
     let _ = (host_jar, temp, max_heap_mb);
     // One step at a time: the steps share one Java VM, and a phone's memory.

@@ -341,6 +341,7 @@ final class SetupModel: ObservableObject {
                 SetupGuard.finish()
                 finish()
             } catch {
+                SetupGuard.finish()
                 Log.write("Setup stopped: \(error.localizedDescription)", file: "setup.txt")
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
                     phase = .failed(error.localizedDescription)
@@ -403,6 +404,7 @@ final class SetupModel: ObservableObject {
         let heap = Int32(min(1024, max(512, availMB * 0.45)))
         Log.write("Preparing with Java heap \(heap) MB (available memory: \(Int(availMB)) MB)", file: "setup.txt")
         SetupDiag.write("PREPARE heap=\(heap)MB avail=\(Int(availMB))MB")
+        SetupDiag.captureJVMStdio()
         let ok: Bool = await withCheckedContinuation { done in
             let thread = Thread {
                 let result = cryoxide_prepare(
@@ -663,7 +665,7 @@ struct SetupView: View {
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 12) {
-                    ShareLink(item: SetupDiag.combinedLogURL()) {
+                    ShareLink(item: SetupLogExport(), preview: SharePreview("CryoxideMC Setup Log")) {
                         Label("Share setup log", systemImage: "square.and.arrow.up")
                             .font(.caption.weight(.medium))
                     }

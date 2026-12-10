@@ -187,7 +187,7 @@ struct StorageManagerView: View {
             }
 
             Section {
-                ShareLink(item: SetupDiag.combinedLogURL()) {
+                ShareLink(item: SetupLogExport(), preview: SharePreview("CryoxideMC Setup Log")) {
                     Label("Share setup & diagnostic log", systemImage: "square.and.arrow.up")
                 }
                 HStack {
