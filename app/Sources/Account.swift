@@ -10,8 +10,10 @@ import UIKit
 final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
     static let shared = Account()
 
-    /// The signed-in player's name, or nil.
+    /// The signed-in player's name, UUID, and Minecraft access token, or nil.
     private(set) var name: String?
+    private(set) var uuid: String?
+    private(set) var minecraftToken: String?
     /// Called on the main thread when `name` changes.
     var onChange: (() -> Void)?
 
@@ -77,6 +79,8 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
         Keychain.set(nil, for: "refreshToken")
         cryoxide_clear_account()
         name = nil
+        uuid = nil
+        minecraftToken = nil
         onChange?()
     }
 
@@ -142,6 +146,8 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
         await MainActor.run {
             if cryoxide_set_account(name, uuid, token) {
                 self.name = name
+                self.uuid = uuid
+                self.minecraftToken = token
                 self.onChange?()
             }
         }

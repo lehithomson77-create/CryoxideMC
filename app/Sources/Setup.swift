@@ -3,6 +3,7 @@
 // does, then run Horizon's preparer on the phone to make the game files. The preparer's Java
 // steps run in the app (OpenJDK Mobile, an interpreter: no JIT), once; the game itself is Rust.
 import CryptoKit
+import os
 import SwiftUI
 import UIKit
 
@@ -19,6 +20,33 @@ enum SetupPaths {
     static let bundledRoot = Bundle.main.bundleURL.appendingPathComponent("prepare-root", isDirectory: true)
     /// Here while the game files are being made: the app doesn't start the game with them yet.
     static let incomplete = resourceCandidates[0].appendingPathComponent(".cryoxide-setup-incomplete")
+    /// Remembers completed setup stages so crashes resume where they left off.
+    static let checkpoint = base.appendingPathComponent("checkpoint.json")
+}
+
+/// Persisted setup progress so a crash in Step 3 never forces re-downloading Step 2.
+struct SetupCheckpoint: Codable {
+    var version: String
+    var downloadComplete: Bool
+    var totalBytes: Int64
+    var lastPrepareStep: String?
+    var lastPrepareFraction: Double
+
+    static func load() -> SetupCheckpoint? {
+        guard let data = try? Data(contentsOf: SetupPaths.checkpoint) else { return nil }
+        return try? JSONDecoder().decode(SetupCheckpoint.self, from: data)
+    }
+
+    func save() {
+        try? FileManager.default.createDirectory(at: SetupPaths.base, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(self) {
+            try? data.write(to: SetupPaths.checkpoint, options: .atomic)
+        }
+    }
+
+    static func clear() {
+        try? FileManager.default.removeItem(at: SetupPaths.checkpoint)
+    }
 }
 
 /// What research-lock.json pins: the version, and the checksums the preparer accepts.
@@ -111,7 +139,12 @@ enum Mojang {
         // The version JSON the preparer pins, from Mojang's package store: Mojang republishes a
         // version's JSON now and then, and the preparer accepts only the ones it lists.
         var pinnedSaved = false
-        if let pinned = pins.manifest,
+        if let existing = try? Data(contentsOf: versionJSON, options: .mappedIfSafe),
+           pins.manifests.contains(sha1(existing)) {
+            pinnedSaved = true
+        }
+        if !pinnedSaved,
+           let pinned = pins.manifest,
            let url = URL(string: "https://piston-meta.mojang.com/v1/packages/\(pinned)/\(pins.version).json") {
             do {
                 try await save(DownloadItem(url: url, path: versionJSON, sha1: pinned, size: 0))
@@ -156,7 +189,15 @@ enum Mojang {
             throw SetupError("Minecraft \(pins.version) names no assets.")
         }
         let indexPath = SetupPaths.minecraft.appendingPathComponent("assets/indexes/\(id).json")
-        try await save(DownloadItem(url: indexURL, path: indexPath, sha1: index["sha1"] as? String, size: 0))
+        let expectedIndexSha = index["sha1"] as? String
+        let indexAlreadyValid: Bool = {
+            guard let data = try? Data(contentsOf: indexPath, options: .mappedIfSafe) else { return false }
+            if let expected = expectedIndexSha { return sha1(data) == expected }
+            return !data.isEmpty
+        }()
+        if !indexAlreadyValid {
+            try await save(DownloadItem(url: indexURL, path: indexPath, sha1: expectedIndexSha, size: 0))
+        }
         guard let objects = (try JSONSerialization.jsonObject(with: Data(contentsOf: indexPath)) as? [String: Any])?["objects"] as? [String: [String: Any]] else {
             throw SetupError("Minecraft's asset list didn't read.")
         }
@@ -196,15 +237,67 @@ final class SetupModel: ObservableObject {
     @Published var total: Int64 = 0
     @Published var prepared: Double = 0
     @Published var line = ""
+    /// Step 2 (Download) already finished and is verified on disk: skip straight to Step 3.
+    @Published var downloadDone = false
+    /// Live available memory (MB) reported by iOS while setup is running.
+    @Published var availableMemoryMB = SetupDiag.availableMemoryMB()
     /// Setup ran before and was cut short: the button says Continue.
     @Published var resumable = FileManager.default.fileExists(atPath: SetupPaths.base.path)
 
+    private var activeCheckpoint: SetupCheckpoint?
+    private var memoryWatchTask: Task<Void, Never>?
+
     init() {
         SetupDiag.watchMemoryWarnings()
+        restoreCheckpoint()
         if let failure = SetupGuard.lastRunFailure() { phase = .failed(failure) }
     }
 
+    private func restoreCheckpoint() {
+        guard let cp = SetupCheckpoint.load(),
+              let pins = try? Pins.load(),
+              cp.version == pins.version,
+              isDownloadValidOnDisk(for: pins) else {
+            return
+        }
+        activeCheckpoint = cp
+        downloadDone = cp.downloadComplete
+        if cp.downloadComplete {
+            total = cp.totalBytes
+            downloaded = cp.totalBytes
+            prepared = cp.lastPrepareFraction
+            if let last = cp.lastPrepareStep { line = last }
+            resumable = true
+        }
+    }
+
+    private func isDownloadValidOnDisk(for pins: Pins) -> Bool {
+        let fm = FileManager.default
+        let clientJar = SetupPaths.minecraft.appendingPathComponent("versions/\(pins.version)/\(pins.version).jar")
+        let versionJSON = SetupPaths.minecraft.appendingPathComponent("versions/\(pins.version)/\(pins.version).json")
+        return fm.fileExists(atPath: clientJar.path)
+            && fm.fileExists(atPath: SetupPaths.serverJar.path)
+            && fm.fileExists(atPath: versionJSON.path)
+    }
+
     var working: Bool { phase == .downloading || phase == .preparing }
+
+    func resetSetup() {
+        guard !working else { return }
+        let fm = FileManager.default
+        try? fm.removeItem(at: SetupPaths.base)
+        try? fm.removeItem(at: SetupPaths.incomplete)
+        SetupGuard.finish()
+        activeCheckpoint = nil
+        downloadDone = false
+        downloaded = 0
+        total = 0
+        prepared = 0
+        line = ""
+        resumable = false
+        phase = .waiting
+        Log.write("Setup reset by user", file: "setup.txt")
+    }
 
     func start() {
         guard !working else { return }
@@ -213,11 +306,34 @@ final class SetupModel: ObservableObject {
             return
         }
         UIApplication.shared.isIdleTimerDisabled = true
+        failure = nil
         Log.write("Setup started (build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))", file: "setup.txt")
+        memoryWatchTask?.cancel()
+        memoryWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.availableMemoryMB = SetupDiag.availableMemoryMB()
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
         Task {
             do {
-                SetupGuard.begin("Downloading Minecraft files")
-                try await download()
+                let pins = try Pins.load()
+                if downloadDone && isDownloadValidOnDisk(for: pins) {
+                    Log.write("Resuming at Step 3: Minecraft \(pins.version) already downloaded", file: "setup.txt")
+                } else {
+                    SetupGuard.begin("Step 2: downloading Minecraft files")
+                    try await download(pins: pins)
+                    let cp = SetupCheckpoint(
+                        version: pins.version,
+                        downloadComplete: true,
+                        totalBytes: total,
+                        lastPrepareStep: nil,
+                        lastPrepareFraction: 0
+                    )
+                    cp.save()
+                    activeCheckpoint = cp
+                    downloadDone = true
+                }
                 SetupGuard.begin("Step 3: preparing game files")
                 SetupDiag.mem("before prepare")
                 try await prepare()
@@ -231,14 +347,16 @@ final class SetupModel: ObservableObject {
                 }
                 resumable = true
             }
+            memoryWatchTask?.cancel()
+            memoryWatchTask = nil
+            availableMemoryMB = SetupDiag.availableMemoryMB()
             UIApplication.shared.isIdleTimerDisabled = false
         }
     }
 
-    private func download() async throws {
+    private func download(pins: Pins) async throws {
         withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { phase = .downloading }
-        line = "Asking Mojang for Minecraft…"
-        let pins = try Pins.load()
+        line = "Checking downloaded files…"
         let all = try await Mojang.plan(pins)
         let files = FileManager.default
         let missing = all.filter { item in
@@ -247,7 +365,12 @@ final class SetupModel: ObservableObject {
         }
         total = all.reduce(0) { $0 + $1.size }
         downloaded = total - missing.reduce(0) { $0 + $1.size }
-        line = "Downloading Minecraft \(pins.version) from Mojang"
+        if missing.isEmpty {
+            line = "All Minecraft \(pins.version) files already downloaded"
+            downloaded = total
+            return
+        }
+        line = "Downloading Minecraft \(pins.version) from Mojang (\(missing.count) files left)"
         try await withThrowingTaskGroup(of: Int64.self) { group in
             var next = missing.makeIterator()
             for _ in 0..<8 {
@@ -266,7 +389,7 @@ final class SetupModel: ObservableObject {
 
     private func prepare() async throws {
         withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { phase = .preparing }
-        prepared = 0
+        prepared = activeCheckpoint?.lastPrepareFraction ?? 0
         line = "Getting ready…"
         try refreshRoot()
         let files = FileManager.default
@@ -274,8 +397,12 @@ final class SetupModel: ObservableObject {
         try files.createDirectory(at: output, withIntermediateDirectories: true)
         try files.createDirectory(at: SetupPaths.temp, withIntermediateDirectories: true)
         files.createFile(atPath: SetupPaths.incomplete.path, contents: Data())
-        let memory = Double(ProcessInfo.processInfo.physicalMemory) / 1_048_576
-        let heap = Int32(min(3072, max(768, memory * 0.4)))
+        // Size Java's heap from what iOS actually allows this process right now (not total
+        // physical RAM), leaving headroom for Metaspace, Zero interpreter stacks, and Rust.
+        let availMB = Double(os_proc_available_memory()) / 1_048_576
+        let heap = Int32(min(1024, max(512, availMB * 0.45)))
+        Log.write("Preparing with Java heap \(heap) MB (available memory: \(Int(availMB)) MB)", file: "setup.txt")
+        SetupDiag.write("PREPARE heap=\(heap)MB avail=\(Int(availMB))MB")
         let ok: Bool = await withCheckedContinuation { done in
             let thread = Thread {
                 let result = cryoxide_prepare(
@@ -289,7 +416,7 @@ final class SetupModel: ObservableObject {
                     prepareListener)
                 done.resume(returning: result)
             }
-            thread.stackSize = 16 << 20
+            thread.stackSize = 8 << 20
             thread.qualityOfService = .userInitiated
             thread.start()
         }
@@ -325,11 +452,25 @@ final class SetupModel: ObservableObject {
     fileprivate func heard(kind: Int32, fraction: Float, line: String) {
         switch kind {
         case 1:
-            withAnimation(.easeOut(duration: 0.4)) { prepared = Double(fraction) }
+            let next = Double(fraction)
+            withAnimation(.easeOut(duration: 0.4)) { prepared = next }
+            if var cp = activeCheckpoint, abs(next - cp.lastPrepareFraction) >= 0.05 {
+                cp.lastPrepareFraction = next
+                cp.save()
+                activeCheckpoint = cp
+            }
         case 2:
             failure = line
         default:
-            if !line.isEmpty { self.line = line }
+            if !line.isEmpty {
+                self.line = line
+                SetupGuard.begin("Step 3: \(line)")
+                if var cp = activeCheckpoint, cp.lastPrepareStep != line {
+                    cp.lastPrepareStep = line
+                    cp.save()
+                    activeCheckpoint = cp
+                }
+            }
         }
     }
 
@@ -338,6 +479,8 @@ final class SetupModel: ObservableObject {
         try? files.removeItem(at: SetupPaths.incomplete)
         // Minecraft's download and the preparer's scratch: about a gigabyte no longer needed.
         try? files.removeItem(at: SetupPaths.base)
+        activeCheckpoint = nil
+        downloadDone = false
         Log.write("Setup finished", file: "setup.txt")
         resumable = false
         withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) { phase = .finished }
@@ -352,6 +495,7 @@ struct SetupView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showPC = false
     @State private var signInProblem: String?
+    @State private var confirmReset = false
 
     var body: some View {
         NavigationStack {
@@ -416,10 +560,11 @@ struct SetupView: View {
     private enum StepState { case waiting, current, working, done }
 
     private func state(of phase: SetupModel.Phase) -> StepState {
+        if setup.phase == .finished { return .done }
+        if phase == .downloading && setup.downloadDone { return .done }
         let order: [SetupModel.Phase] = [.downloading, .preparing, .finished]
         let current = order.firstIndex(of: setup.phase)
         let mine = order.firstIndex(of: phase)!
-        if setup.phase == .finished { return .done }
         guard let current else { return .waiting }
         if current > mine { return .done }
         return current == mine ? .working : .waiting
@@ -465,6 +610,14 @@ struct SetupView: View {
     }
 
     private var downloadDetail: String {
+        if setup.downloadDone {
+            if setup.total > 0 {
+                let format = ByteCountFormatter()
+                format.countStyle = .file
+                return "Downloaded (\(format.string(fromByteCount: setup.total))) · saved on this iPhone"
+            }
+            return "Downloaded · saved on this iPhone"
+        }
         guard setup.total > 0 else { return "About 1 GB: the game, its libraries, textures and sounds" }
         let format = ByteCountFormatter()
         format.countStyle = .file
@@ -494,17 +647,37 @@ struct SetupView: View {
                 Label("Keep CryoxideMC open and your iPhone charging. Leaving the app pauses setup.", systemImage: "bolt.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
+                HStack {
+                    Label("Free memory: \(setup.availableMemoryMB) MB", systemImage: "memorychip")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(setup.availableMemoryMB < 300 ? .red : .secondary)
+                    Spacer()
+                }
             }
             .transition(.opacity.combined(with: .move(edge: .top)))
         }
         if case .failed(let message) = setup.phase {
-            Label(message, systemImage: "exclamationmark.triangle.fill")
-                .font(.footnote)
-                .foregroundStyle(.red)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .transition(.opacity)
+            VStack(alignment: .leading, spacing: 10) {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 12) {
+                    ShareLink(item: SetupDiag.combinedLogURL()) {
+                        Label("Share setup log", systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Spacer()
+                    Text("Free RAM: \(setup.availableMemoryMB) MB")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .transition(.opacity)
         }
     }
 
@@ -526,7 +699,8 @@ struct SetupView: View {
             Button {
                 setup.start()
             } label: {
-                Label(setup.resumable ? "Continue setup" : "Start setup", systemImage: "arrow.down.circle.fill")
+                Label(setup.downloadDone ? "Continue preparing" : (setup.resumable ? "Continue setup" : "Start setup"),
+                      systemImage: setup.downloadDone ? "gearshape.2.fill" : "arrow.down.circle.fill")
                     .font(.headline)
                     .frame(minWidth: 240)
                     .padding(.vertical, 4)
@@ -534,6 +708,20 @@ struct SetupView: View {
             .prominentButton()
             .controlSize(.large)
             .disabled(setup.working || account.name == nil)
+            if setup.resumable && !setup.working {
+                Button(role: .destructive) {
+                    confirmReset = true
+                } label: {
+                    Label("Start over (clear downloads)", systemImage: "trash")
+                        .font(.footnote)
+                }
+                .confirmationDialog("Clear downloaded setup files?", isPresented: $confirmReset, titleVisibility: .visible) {
+                    Button("Clear downloads and start over", role: .destructive) { setup.resetSetup() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This deletes the downloaded Minecraft files and scratch data so setup can start from Step 2.")
+                }
+            }
         }
     }
 

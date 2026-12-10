@@ -70,7 +70,7 @@ fn start() -> Sender<Job> {
     let (send, jobs) = channel::<Job>();
     std::thread::Builder::new()
         .name("cryoxide-java".into())
-        .stack_size(64 << 20)
+        .stack_size(16 << 20)
         .spawn(move || {
             let mut vm: Result<Vm, String> = Err("not started".into());
             let mut started = false;
@@ -155,8 +155,11 @@ impl Vm {
         options.insert(0, format!("-Djava.class.path={host_jar}"));
         options.extend(
             [
-                "-Xss16m",
+                "-Xss4m",
                 "-XX:+UseSerialGC",
+                "-XX:MinHeapFreeRatio=10",
+                "-XX:MaxHeapFreeRatio=20",
+                "-XX:MaxMetaspaceSize=192m",
                 "-XX:-UsePerfData",
                 "-Djava.awt.headless=true",
                 "-Dfile.encoding=UTF-8",

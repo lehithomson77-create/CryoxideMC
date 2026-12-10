@@ -22,8 +22,9 @@ import java.util.*;
 import java.util.jar.JarFile;
 
 public final class Host {
-    /** Deep recursion in vanilla's codecs: an interpreter needs a large stack. */
-    private static final long STACK = 256L << 20;
+    /** Deep recursion in vanilla's codecs: an interpreter needs a larger stack,
+     *  but kept compact on iOS so Jetsam doesn't kill the process. */
+    private static final long STACK = 32L << 20;
 
     private static final class Worker {
         final URLClassLoader loader;
@@ -157,6 +158,7 @@ public final class Host {
         } finally {
             System.setOut(out);
             System.setErr(err);
+            try { loader.close(); } catch (IOException ignored) {}
             System.gc();
         }
         return "";
@@ -185,7 +187,11 @@ public final class Host {
     }
 
     private static String close(String name) {
-        if (WORKERS.remove(name) != null) System.gc();
+        Worker removed = WORKERS.remove(name);
+        if (removed != null) {
+            try { removed.loader.close(); } catch (IOException ignored) {}
+            System.gc();
+        }
         return "";
     }
 }

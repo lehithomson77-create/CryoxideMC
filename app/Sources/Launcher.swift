@@ -71,10 +71,14 @@ final class SetupAppDelegate: UIResponder, UIApplicationDelegate {
 final class AccountModel: ObservableObject {
     static let shared = AccountModel()
     @Published var name: String? = Account.shared.name
+    @Published var uuid: String? = Account.shared.uuid
     @Published var signingIn = false
 
     init() {
-        Account.shared.onChange = { [weak self] in self?.name = Account.shared.name }
+        Account.shared.onChange = { [weak self] in
+            self?.name = Account.shared.name
+            self?.uuid = Account.shared.uuid
+        }
     }
 }
 
@@ -85,6 +89,8 @@ struct LauncherView: View {
         TabView {
             NavigationStack { PlayTab().launcherChrome(title: "Play", settingsOpen: $settingsOpen) }
                 .tabItem { Label("Play", systemImage: "play.fill") }
+            NavigationStack { FriendsTab().launcherChrome(title: "Friends", settingsOpen: $settingsOpen) }
+                .tabItem { Label("Friends", systemImage: "person.2.fill") }
             NavigationStack { AccountTab().launcherChrome(title: "Account", settingsOpen: $settingsOpen) }
                 .tabItem { Label("Account", systemImage: "person.crop.circle.fill") }
         }
@@ -118,6 +124,7 @@ extension View {
 
 struct PlayTab: View {
     @ObservedObject private var account = AccountModel.shared
+    @ObservedObject private var updates = UpdateChecker.shared
     @State private var appeared = false
     @State private var floating = false
 
@@ -149,9 +156,13 @@ struct PlayTab: View {
                 .prominentButton()
                 .controlSize(.large)
                 .padding(.top, 6)
-                VStack(spacing: 6) {
+                VStack(spacing: 8) {
                     if let name = account.name {
-                        Label("Playing as \(name)", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
+                        HStack(spacing: 8) {
+                            PlayerAvatarView(identifier: account.uuid ?? name, size: 28)
+                            Label("Playing as \(name)", systemImage: "checkmark.seal.fill")
+                                .foregroundStyle(.green)
+                        }
                     } else {
                         Label("Not signed in: online servers need your Microsoft account (Account tab)", systemImage: "person.crop.circle.badge.exclamationmark")
                             .foregroundStyle(.secondary)
@@ -159,6 +170,16 @@ struct PlayTab: View {
                     if !hasGameFiles {
                         Label("First time: Set up downloads Minecraft from Mojang and prepares it on this iPhone", systemImage: "sparkles")
                             .foregroundStyle(.orange)
+                    }
+                    if let update = updates.available {
+                        Link(destination: update.url) {
+                            Label("New build available (\(update.tag)) — Tap to download", systemImage: "arrow.down.app.fill")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .padding(.top, 4)
                     }
                 }
                 .font(.footnote)
@@ -172,6 +193,7 @@ struct PlayTab: View {
         .onAppear {
             withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) { appeared = true }
             floating = true
+            updates.checkIfNeeded()
         }
         .fullScreenCover(isPresented: $settingUp) {
             SetupView().tint(.orange)
@@ -188,7 +210,7 @@ struct AccountTab: View {
             Section {
                 if let name = account.name {
                     HStack(spacing: 14) {
-                        Image(systemName: "person.crop.circle.fill").font(.system(size: 44)).foregroundStyle(.orange)
+                        PlayerAvatarView(identifier: account.uuid ?? name, size: 48)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(name).font(.title3.bold())
                             Text("Microsoft account").font(.caption).foregroundStyle(.secondary)
@@ -237,6 +259,7 @@ struct AccountTab: View {
 struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var ads = Ads.status
+    @ObservedObject private var updates = UpdateChecker.shared
 
     private var version: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
@@ -247,6 +270,32 @@ struct SettingsSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("App") {
+                    NavigationLink { StorageManagerView() } label: { Label("Storage & Logs", systemImage: "internaldrive.fill") }
+                    ShareLink(item: SetupDiag.combinedLogURL()) {
+                        Label("Share setup log", systemImage: "square.and.arrow.up")
+                    }
+                    Button {
+                        updates.check(manual: true)
+                    } label: {
+                        HStack {
+                            Label("Check for updates", systemImage: "arrow.triangle.2.circlepath")
+                            if updates.checking {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(updates.checking)
+                    if let update = updates.available {
+                        Link(destination: update.url) {
+                            Label("Download \(update.tag)", systemImage: "arrow.down.circle.fill")
+                                .foregroundStyle(.orange)
+                        }
+                    } else if let status = updates.statusText {
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Section {
                     NavigationLink { LicencesView() } label: { Label("Licences", systemImage: "doc.text.fill") }
                     Link(destination: URL(string: "https://froststudios.org/privacy.html")!) { Label("Privacy policy", systemImage: "hand.raised.fill") }
