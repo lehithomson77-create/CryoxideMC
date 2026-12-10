@@ -1,5 +1,5 @@
-# OxideMC friends service (Cloudflare Workers). See README.md to deploy.
-name = "oxidemc-friends"
+# CryoxideMC friends service (Cloudflare Workers). See README.md to deploy.
+name = "cryoxidemc-friends"
 main = "src/worker.js"
 compatibility_date = "2025-09-01"
 

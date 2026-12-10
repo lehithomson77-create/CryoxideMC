@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exports every OxideMC icon file from tools/gear_icon.py (64-pixel rusty
+"""Exports every CryoxideMC icon file from tools/gear_icon.py (64-pixel rusty
 chrome gear): the asset-catalog icons (light, dark, tinted), the layered
 Icon Composer icon for iOS 26, and branding sizes.
 
@@ -12,8 +12,8 @@ import gear_icon as g
 from PIL import Image, ImageOps
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APPICON = os.path.join(ROOT, "OxideMC/Assets.xcassets/AppIcon.appiconset")
-GLASS = os.path.join(ROOT, "OxideMC/AppIcon.icon")
+APPICON = os.path.join(ROOT, "app/Resources/Assets.xcassets/AppIcon.appiconset")
+GLASS = os.path.join(ROOT, "app/Resources/AppIcon.icon")
 BRAND = os.path.join(ROOT, "branding")
 for d in (APPICON, os.path.join(GLASS, "Assets"), BRAND):
     os.makedirs(d, exist_ok=True)

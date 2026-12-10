@@ -1,4 +1,4 @@
-// OxideMC friends service: who's online, which server they're on, friend
+// CryoxideMC friends service: who's online, which server they're on, friend
 // requests and invites. Players sign in with their Minecraft account: the
 // app sends its Minecraft access token once, this checks it with Mojang and
 // hands back a session token of its own (signed, good for a day).
@@ -25,7 +25,7 @@ export default {
 async function route(request, env) {
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/") {
-    return json({ service: "oxidemc-friends", ok: true });
+    return json({ service: "cryoxidemc-friends", ok: true });
   }
   if (request.method !== "POST") return json({ error: "Not found" }, 404);
   if (!env.SESSION_SECRET) return json({ error: "The service isn't set up yet (SESSION_SECRET is missing)." }, 500);
@@ -117,7 +117,7 @@ export class Hub {
           theirs.push(me);
           await this.ctx.storage.put(`r:${them}`, theirs.slice(-50));
         }
-        return json({ ...(await this.state(me)), message: `Sent ${p.name} a friend request. They'll see it next time they open OxideMC.` });
+        return json({ ...(await this.state(me)), message: `Sent ${p.name} a friend request. They'll see it next time they open CryoxideMC.` });
       }
       case "/friends/accept": {
         const them = body.uuid;

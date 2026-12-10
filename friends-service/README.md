@@ -1,6 +1,6 @@
-# OxideMC friends service
+# CryoxideMC friends service
 
-A small Cloudflare Worker that lets OxideMC players:
+A small Cloudflare Worker that lets CryoxideMC players:
 
 - add each other as friends by Minecraft name, with requests to accept or
   decline
@@ -39,19 +39,19 @@ Everything happens in a web browser, through GitHub Actions.
    - `FRIENDS_SESSION_SECRET`: the secret from step 4
 6. **Deploy:** open the repo's Actions tab, pick **Deploy friends service**
    and press **Run workflow**. When it finishes, its log shows the address,
-   like `https://oxidemc-friends.<your-name>.workers.dev`.
+   like `https://cryoxidemc-friends.<your-name>.workers.dev`.
 7. **Point the app at it:** put that address in
-   `OxideMC/Config.swift`:
+   `app/Sources/Config.swift`:
 
    ```swift
-   static let friendsServiceURL = "https://oxidemc-friends.<your-name>.workers.dev"
+   static let friendsServiceURL = "https://cryoxidemc-friends.<your-name>.workers.dev"
    ```
 
-   Commit, and the next build has the OxideMC friends list. While this is
+   Commit, and the next build has the CryoxideMC friends list. While this is
    empty, the app shows only Xbox friends.
 
 To check it's up, open the address in a browser. It should say
-`{"service":"oxidemc-friends","ok":true}`.
+`{"service":"cryoxidemc-friends","ok":true}`.
 
 ## From a computer (optional)
 

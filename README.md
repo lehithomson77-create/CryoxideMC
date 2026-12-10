@@ -15,7 +15,7 @@ prepared on your own PC from the copy of the game you own.
 ## Install
 
 Every push to `main` builds an unsigned `CryoxideMC.ipa` and publishes it as a
-[GitHub release](https://github.com/lehithomson77-create/OxideMC/releases/latest).
+[GitHub release](https://github.com/lehithomson77-create/CryoxideMC/releases/latest).
 Install it with a sideloading app such as AltStore, SideStore or Sideloadly.
 
 The game files: install Horizon's launcher on a PC, sign in and let it prepare

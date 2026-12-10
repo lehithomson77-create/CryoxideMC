@@ -377,7 +377,7 @@ struct LicencesView: View {
             List {
                 Section {
                     Text("CryoxideMC runs Horizon, a Rust rewrite of Minecraft: Java Edition, on iPhone and iPad. CryoxideMC is free software under the GNU AGPL v3 or later; Horizon is under the GNU LGPL v3 or later. The source of both, with CryoxideMC's changes to Horizon, is on GitHub.")
-                    Link("Source on GitHub", destination: URL(string: "https://github.com/lehithomson77-create/OxideMC")!)
+                    Link("Source on GitHub", destination: URL(string: "https://github.com/lehithomson77-create/CryoxideMC")!)
                 }
                 Section {
                     ForEach(entries) { entry in
