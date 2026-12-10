@@ -380,9 +380,15 @@ struct FriendsTab: View {
             }
         }
         .alert("Server address copied", isPresented: Binding(get: { copiedServer != nil }, set: { if !$0 { copiedServer = nil } })) {
+            if hasGameFiles {
+                Button("Launch CryoxideMC") {
+                    copiedServer = nil
+                    LauncherOverlay.start()
+                }
+            }
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Copied \(copiedServer ?? "") to your clipboard. Paste it into Multiplayer after tapping Start.")
+            Text("Copied \(copiedServer ?? "") to your clipboard. Paste it into Multiplayer to join.")
         }
     }
 
@@ -412,6 +418,11 @@ struct FriendsTab: View {
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+            if let err = model.errorMessage {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
             HStack {
                 Button("Save & Connect") {
                     model.serviceURLString = urlDraft

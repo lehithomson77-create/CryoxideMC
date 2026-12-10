@@ -359,11 +359,13 @@ final class SetupModel: ObservableObject {
         withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { phase = .downloading }
         line = "Checking downloaded files…"
         let all = try await Mojang.plan(pins)
-        let files = FileManager.default
-        let missing = all.filter { item in
-            let size = (try? files.attributesOfItem(atPath: item.path.path)[.size] as? NSNumber)?.int64Value
-            return size == nil || (item.size > 0 && size != item.size)
-        }
+        let missing = await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            return all.filter { item in
+                let size = (try? fm.attributesOfItem(atPath: item.path.path)[.size] as? NSNumber)?.int64Value
+                return size == nil || (item.size > 0 && size != item.size)
+            }
+        }.value
         total = all.reduce(0) { $0 + $1.size }
         downloaded = total - missing.reduce(0) { $0 + $1.size }
         if missing.isEmpty {
@@ -392,7 +394,9 @@ final class SetupModel: ObservableObject {
         withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { phase = .preparing }
         prepared = activeCheckpoint?.lastPrepareFraction ?? 0
         line = "Getting ready…"
-        try refreshRoot()
+        try await Task.detached(priority: .userInitiated) {
+            try Self.refreshRootOnDisk()
+        }.value
         let files = FileManager.default
         let output = resourceCandidates[0]
         try files.createDirectory(at: output, withIntermediateDirectories: true)
@@ -430,7 +434,7 @@ final class SetupModel: ObservableObject {
     private var failure: String?
 
     /// The preparer's folder from the app, over any older copy (its scratch files stay).
-    private func refreshRoot() throws {
+    private nonisolated static func refreshRootOnDisk() throws {
         let files = FileManager.default
         try files.createDirectory(at: SetupPaths.root, withIntermediateDirectories: true)
         for name in try files.contentsOfDirectory(atPath: SetupPaths.bundledRoot.path) {
@@ -650,9 +654,17 @@ struct SetupView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
                 HStack {
-                    Label("Free memory: \(setup.availableMemoryMB) MB", systemImage: "memorychip")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(setup.availableMemoryMB < 300 ? .red : .secondary)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(setup.availableMemoryMB < 300 ? Color.red : setup.availableMemoryMB < 700 ? Color.orange : Color.green)
+                            .frame(width: 7, height: 7)
+                        Text("Free RAM: \(setup.availableMemoryMB) MB")
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color(.secondarySystemGroupedBackground), in: Capsule())
                     Spacer()
                 }
             }

@@ -62,22 +62,24 @@ enum SetupDiag {
         return out
     }
 
-    /// Redirects C stdout & stderr (unbuffered) to logs/jvm_stdio.txt so any OpenJDK
-    /// VM initialization error or fatal native output is preserved across crashes.
+    /// Redirects C stdout & stderr (unbuffered, shared FD via dup2) to logs/jvm_stdio.txt
+    /// so any OpenJDK VM initialization error or fatal native output is preserved cleanly.
     static func captureJVMStdio() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let logsDir = docs.appendingPathComponent("logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
-        let stdioPath = logsDir.appendingPathComponent("jvm_stdio.txt").path
+        let stdioURL = logsDir.appendingPathComponent("jvm_stdio.txt")
         let hsErrURL = logsDir.appendingPathComponent("hs_err.log")
+        try? FileManager.default.removeItem(at: stdioURL)
         try? FileManager.default.removeItem(at: hsErrURL)
-        freopen(stdioPath, "w", stdout)
-        freopen(stdioPath, "a", stderr)
-        setvbuf(stdout, nil, _IONBF, 0)
-        setvbuf(stderr, nil, _IONBF, 0)
+        if freopen(stdioURL.path, "a", stdout) != nil {
+            dup2(fileno(stdout), fileno(stderr))
+            setvbuf(stdout, nil, _IONBF, 0)
+            setvbuf(stderr, nil, _IONBF, 0)
+        }
         let bundleLib = Bundle.main.bundleURL.appendingPathComponent("lib/lib/modules").path
         let exists = FileManager.default.fileExists(atPath: bundleLib)
-        write("JVM_STDIO_CAPTURE path=\(stdioPath) modules_exists=\(exists)")
+        write("JVM_STDIO_CAPTURE path=\(stdioURL.path) modules_exists=\(exists)")
     }
 
     static func watchMemoryWarnings() {
