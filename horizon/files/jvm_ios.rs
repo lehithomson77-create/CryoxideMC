@@ -107,7 +107,7 @@ const NEW_STRING_UTF: usize = 167;
 const GET_STRING_UTF_CHARS: usize = 169;
 const RELEASE_STRING_UTF_CHARS: usize = 170;
 const EXCEPTION_CHECK: usize = 228;
-const JNI_VERSION_10: i32 = 0x000a_0000;
+const JNI_VERSION_1_8: i32 = 0x0001_0008;
 
 #[repr(C)]
 struct VmOption {
@@ -181,7 +181,7 @@ impl Vm {
             })
             .collect();
         let mut args = VmInitArgs {
-            version: JNI_VERSION_10,
+            version: JNI_VERSION_1_8,
             n_options: raw.len() as i32,
             options: raw.as_mut_ptr(),
             ignore_unrecognized: 1,

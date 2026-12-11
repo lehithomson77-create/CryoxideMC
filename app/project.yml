@@ -76,7 +76,9 @@ targets:
         ARCHS: arm64
         CODE_SIGN_STYLE: Automatic
         ENABLE_USER_SCRIPT_SANDBOXING: NO
-        DEAD_CODE_STRIPPING: YES
+        # OpenJDK Mobile looks up JNI_OnLoad_* and Java_* natives dynamically via dlsym
+        # at runtime; dead-code stripping removes unreferenced JNI_OnLoad_* symbols.
+        DEAD_CODE_STRIPPING: NO
         # Java finds its native methods by name in the app: keep global symbols.
         STRIP_STYLE: non-global
     scheme: {}
