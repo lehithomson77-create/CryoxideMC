@@ -242,8 +242,8 @@ struct PlayTab: View {
                 if hasGameFiles { LauncherOverlay.start() } else { settingUp = true }
             } label: {
                 Label(
-                    hasGameFiles ? "Start" : (setup.resumable ? "Continue setup" : "Set up"),
-                    systemImage: hasGameFiles ? "play.fill" : "arrow.down.circle.fill"
+                    hasGameFiles ? "Start" : "Import 26.3",
+                    systemImage: hasGameFiles ? "play.fill" : "folder.badge.plus"
                 )
                 .font(.title3.bold())
                 .frame(minWidth: 230)
@@ -304,20 +304,18 @@ struct PlayTab: View {
                 if !hasGameFiles { settingUp = true }
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: hasGameFiles ? "checkmark.circle.fill" : (setup.downloadDone ? "gearshape.2.fill" : "shippingbox.fill"))
+                    Image(systemName: hasGameFiles ? "checkmark.circle.fill" : "folder.fill.badge.plus")
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(hasGameFiles ? .green : .orange)
                         .frame(width: 44, height: 44)
                         .background((hasGameFiles ? Color.green : Color.orange).opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(hasGameFiles ? "Game files ready" : (setup.downloadDone ? "Ready to finish Step 3" : "First-time setup"))
+                        Text(hasGameFiles ? "Game files ready" : "Import game files")
                             .font(.headline)
                             .foregroundStyle(.primary)
                         Text(hasGameFiles
                              ? "Minecraft 26.3 prepared on this device"
-                             : (setup.downloadDone
-                                ? "Download saved — tap to resume preparing"
-                                : "Downloads Minecraft from Mojang on this iPhone"))
+                             : "Import your prepared 26.3 folder from Horizon")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.leading)

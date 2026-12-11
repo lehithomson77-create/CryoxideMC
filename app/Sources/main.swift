@@ -34,9 +34,9 @@ for folder in [gameDir, logs] {
 let note = documents.appendingPathComponent("Put the 26.3 folder here.txt")
 if !hasGameFiles {
     try? """
-    CryoxideMC sets Minecraft up itself: open the app, sign in with Microsoft and tap Set up.
-    (Or, with a PC: copy the 26.3 folder Horizon's launcher prepared, the one with
-    horizon-resources.json inside, into this folder, then open CryoxideMC again.)
+    Prepare Minecraft 26.3 with Horizon's launcher on a computer, then copy its 26.3
+    folder (the one with horizon-resources.json inside) into this folder—or tap
+    "Import 26.3" inside CryoxideMC to pick it from the Files app.
     The game files are only for you: don't share them.
     """.write(to: note, atomically: true, encoding: .utf8)
 } else {
