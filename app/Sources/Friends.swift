@@ -225,17 +225,47 @@ struct FriendsTab: View {
     @State private var urlDraft = ""
     @State private var editingServer = false
     @State private var copiedServer: String?
+    @Environment(\.openLauncherSection) private var openSection
+
+    private var headerSubtitle: String {
+        guard model.configuredURL != nil, account.name != nil else { return "Play together on Java servers" }
+        let online = model.friends.filter(\.online).count
+        return model.friends.isEmpty ? "Play together on Java servers" : "\(online) of \(model.friends.count) online"
+    }
 
     var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .bottom) {
+                PageHeader(title: "Friends", subtitle: headerSubtitle)
+                if model.loading {
+                    ProgressView().padding(.bottom, 4)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 2)
+            list
+        }
+    }
+
+    private var list: some View {
         List {
             if model.configuredURL == nil || editingServer {
                 serverSetupSection
             } else if account.name == nil {
                 Section {
-                    Label("Sign in with your Microsoft account on the Account tab to see your friends and join their servers.",
-                          systemImage: "person.crop.circle.badge.exclamationmark")
-                        .foregroundStyle(.secondary)
-                        .font(.footnote)
+                    HStack(spacing: 14) {
+                        IconTile(symbol: "person.crop.circle.badge.exclamationmark", size: 44)
+                        Text("Sign in with your Microsoft account on the Account page to see your friends and join their servers.")
+                            .foregroundStyle(.secondary)
+                            .font(.footnote)
+                        Spacer(minLength: 0)
+                        Button("Go to Account") { openSection(.account) }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                    }
+                    .padding(.vertical, 4)
                 }
             } else {
                 addFriendSection
@@ -312,9 +342,13 @@ struct FriendsTab: View {
                             Text("Connecting to friends service…").font(.footnote).foregroundStyle(.secondary)
                         }
                     } else if model.friends.isEmpty {
-                        Text("No friends yet. Add a friend by their Minecraft username above.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            IconTile(symbol: "person.2.fill", color: .secondary, size: 36)
+                            Text("No friends yet. Add a friend by their Minecraft username above.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
                     } else {
                         ForEach(model.friends) { friend in
                             HStack(spacing: 12) {
@@ -363,6 +397,10 @@ struct FriendsTab: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.friends)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.requests)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: model.invites)
         .refreshable {
             await model.refresh()
         }

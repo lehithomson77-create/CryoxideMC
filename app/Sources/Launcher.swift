@@ -49,17 +49,10 @@ enum LauncherOverlay {
     }
 }
 
-/// Runs the app when the game files aren't there yet: just the launcher, in its own window.
+/// Runs the app when the game files aren't there yet: just the launcher, in its own window
+/// in the app's window scene (CryoxideSceneDelegate, SceneSupport.swift).
 final class SetupAppDelegate: UIResponder, UIApplicationDelegate {
-    var window: UIWindow?
-
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        let root = UIViewController()
-        root.view.backgroundColor = .systemBackground
-        window.rootViewController = root
-        window.makeKeyAndVisible()
-        self.window = window
         LauncherOverlay.showWhenReady()
         return true
     }
@@ -85,36 +78,51 @@ final class AccountModel: ObservableObject {
     }
 }
 
+/// The launcher: a glass sidebar (Play, Friends, Account, Settings) beside the selected page,
+/// over a warm backdrop, with the ad along the bottom.
 struct LauncherView: View {
     @State private var settingsOpen = false
+    @State private var section: LauncherSection = .play
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TabView {
-            NavigationStack { PlayTab().launcherChrome(title: "Play", settingsOpen: $settingsOpen) }
-                .tabItem { Label("Play", systemImage: "play.fill") }
-            NavigationStack { FriendsTab().launcherChrome(title: "Friends", settingsOpen: $settingsOpen) }
-                .tabItem { Label("Friends", systemImage: "person.2.fill") }
-            NavigationStack { AccountTab().launcherChrome(title: "Account", settingsOpen: $settingsOpen) }
-                .tabItem { Label("Account", systemImage: "person.crop.circle.fill") }
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                LauncherSidebar(selection: $section, settingsOpen: $settingsOpen, compact: geo.size.width < 820)
+                ZStack {
+                    page
+                        .id(section)
+                        .transition(pageTransition)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+            }
         }
-        .sheet(isPresented: $settingsOpen) { SettingsSheet() }
+        .background(LauncherBackdrop())
+        .safeAreaInset(edge: .bottom, spacing: 0) { AdBar() }
+        .sheet(isPresented: $settingsOpen) { SettingsSheet().tint(Brand.orange) }
+        .environment(\.openLauncherSection) { target in
+            withAnimation(Brand.spring(reduceMotion)) { section = target }
+        }
+    }
+
+    @ViewBuilder private var page: some View {
+        switch section {
+        case .play: PlayTab()
+        case .friends: FriendsTab()
+        case .account: AccountTab()
+        }
+    }
+
+    private var pageTransition: AnyTransition {
+        reduceMotion
+            ? .opacity
+            : .asymmetric(insertion: .opacity.combined(with: .offset(y: 14)).combined(with: .scale(scale: 0.985)),
+                          removal: .opacity)
     }
 }
 
 extension View {
-    /// Every tab: its title, the gear for settings, and the ad along the bottom.
-    func launcherChrome(title: String, settingsOpen: Binding<Bool>) -> some View {
-        self
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button { settingsOpen.wrappedValue = true } label: { Label("Settings", systemImage: "gearshape.fill") }
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) { AdBar() }
-    }
-
     /// Liquid Glass on iOS 26, a filled button before.
     @ViewBuilder func prominentButton() -> some View {
         if #available(iOS 26.0, *) {
@@ -125,68 +133,49 @@ extension View {
     }
 }
 
+// MARK: Play
+
+/// Play: the hero (logo, title, the big Start / Set up button) on the left; the player, the
+/// game files and updates, or the first-time setup, on the right.
 struct PlayTab: View {
     @ObservedObject private var account = AccountModel.shared
     @ObservedObject private var updates = UpdateChecker.shared
     @ObservedObject private var setup = SetupModel.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
-    @State private var floating = false
-    @State private var settingUp = false
     @State private var signInProblem: String?
 
     var body: some View {
-        ZStack {
-            // Subtle frost & copper ambient backdrop matching froststudios.org
-            Color(.systemGroupedBackground).ignoresSafeArea()
-            RadialGradient(
-                colors: [Color.cyan.opacity(0.14), Color.clear],
-                center: .topLeading,
-                startRadius: 20,
-                endRadius: 340
-            ).ignoresSafeArea()
-            RadialGradient(
-                colors: [Color.orange.opacity(0.12), Color.clear],
-                center: .bottomTrailing,
-                startRadius: 20,
-                endRadius: 340
-            ).ignoresSafeArea()
-
-            GeometryReader { geo in
-                let wide = geo.size.width >= 600
-                ScrollView {
-                    Group {
-                        if wide {
-                            HStack(alignment: .center, spacing: 28) {
-                                heroColumn
-                                    .frame(maxWidth: .infinity)
-                                statusColumn
-                                    .frame(maxWidth: 360)
-                            }
-                            .frame(minHeight: max(0, geo.size.height - 40))
-                        } else {
-                            VStack(spacing: 22) {
-                                heroColumn
-                                statusColumn
-                                    .frame(maxWidth: 460)
-                            }
-                        }
+        GeometryReader { geo in
+            if geo.size.width >= 560 {
+                HStack(spacing: 18) {
+                    ScrollView(showsIndicators: false) {
+                        hero
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: geo.size.height)
                     }
-                    .frame(maxWidth: 960)
+                    ScrollView(showsIndicators: false) {
+                        sideColumn
+                            .padding(.vertical, 14)
+                    }
+                    .frame(width: min(360, geo.size.width * 0.5))
+                }
+                .padding(.horizontal, 16)
+            } else {
+                ScrollView {
+                    VStack(spacing: 22) {
+                        hero
+                        sideColumn.frame(maxWidth: 480)
+                    }
                     .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 20)
-                    .opacity(appeared ? 1 : 0)
-                    .scaleEffect(appeared ? 1 : 0.97)
                 }
             }
         }
         .onAppear {
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.85)) { appeared = true }
-            floating = true
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.6, dampingFraction: 0.85)) { appeared = true }
             updates.checkIfNeeded()
-        }
-        .fullScreenCover(isPresented: $settingUp) {
-            SetupView().tint(.orange)
         }
         .alert("Sign-in problem", isPresented: Binding(get: { signInProblem != nil }, set: { if !$0 { signInProblem = nil } })) {
             Button("OK", role: .cancel) {}
@@ -195,39 +184,61 @@ struct PlayTab: View {
         }
     }
 
-    private var heroColumn: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.cyan.opacity(0.22), Color.orange.opacity(0.24)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 118, height: 118)
-                    .blur(radius: 16)
-                Image("Gear")
-                    .resizable()
-                    .interpolation(.none)
-                    .frame(width: 92, height: 92)
-                    .shadow(color: .orange.opacity(0.4), radius: 16, y: 6)
-                    .offset(y: floating ? -4 : 4)
-                    .animation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true), value: floating)
-            }
-            .accessibilityHidden(true)
+    private func signIn() {
+        account.signingIn = true
+        Account.shared.signIn { error in
+            account.signingIn = false
+            signInProblem = error
+        }
+    }
 
-            VStack(spacing: 5) {
+    // MARK: Hero
+
+    /// The current setup step's progress, for the ring around the logo.
+    private var setupFraction: Double? {
+        guard !hasGameFiles else { return nil }
+        switch setup.phase {
+        case .downloading: return setup.total > 0 ? Double(setup.downloaded) / Double(setup.total) : 0
+        case .preparing: return setup.prepared
+        case .finished: return 1
+        default: return nil
+        }
+    }
+
+    private var heroSubtitle: String {
+        if hasGameFiles { return "Minecraft: Java Edition 26.3" }
+        switch setup.phase {
+        case .downloading:
+            return "Step 2 of 3 · Downloading \(Int((setupFraction ?? 0) * 100))%"
+        case .preparing:
+            return "Step 3 of 3 · Preparing \(Int(setup.prepared * 100))%"
+        case .finished:
+            return "Minecraft is ready. Close and reopen CryoxideMC."
+        default:
+            return "Minecraft: Java Edition 26.3"
+        }
+    }
+
+    private var hero: some View {
+        VStack(spacing: 12) {
+            HeroEmblem(progress: setupFraction, size: 84)
+                .animation(Brand.spring(reduceMotion), value: setupFraction == nil)
+            VStack(spacing: 4) {
                 Text("CryoxideMC")
-                    .font(.system(size: 34, weight: .heavy, design: .rounded))
-                Text("Minecraft: Java Edition 26.3")
+                    .font(.system(.largeTitle, design: .rounded).weight(.heavy))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(heroSubtitle)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.3), value: heroSubtitle)
             }
-
+            primaryAction
+                .padding(.top, 4)
             HStack(spacing: 6) {
-                Image(systemName: "bolt.fill").font(.caption2).foregroundStyle(.orange)
+                Image(systemName: "bolt.fill").font(.caption2).foregroundStyle(Brand.orange)
                 Text("RUST · METAL · NO JIT")
                     .font(.caption2.weight(.bold))
                     .tracking(0.8)
@@ -235,195 +246,157 @@ struct PlayTab: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
+            .glassPanel(Capsule())
+            .accessibilityElement(children: .combine)
+        }
+        .padding(.vertical, 12)
+        .opacity(appeared ? 1 : 0)
+        .offset(y: appeared || reduceMotion ? 0 : 12)
+    }
 
-            Button {
-                if hasGameFiles { LauncherOverlay.start() } else { settingUp = true }
-            } label: {
-                Label(
-                    hasGameFiles ? "Start" : "Import 26.3",
-                    systemImage: hasGameFiles ? "play.fill" : "folder.badge.plus"
-                )
-                .font(.title3.bold())
-                .frame(minWidth: 230)
-                .padding(.vertical, 6)
+    @ViewBuilder private var primaryAction: some View {
+        if hasGameFiles {
+            HeroButton(title: "Start", symbol: "play.fill") { LauncherOverlay.start() }
+        } else if setup.phase == .finished {
+            VStack(spacing: 6) {
+                // The game starts when the app opens with its files: a fresh start.
+                HeroButton(title: "Close CryoxideMC", symbol: "arrow.clockwise") { exit(0) }
+                Text("Then open it again from your Home Screen.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            .prominentButton()
-            .controlSize(.large)
-            .padding(.top, 6)
+        } else if account.name == nil {
+            HeroButton(title: account.signingIn ? "Signing in…" : "Sign in to set up",
+                       symbol: "person.badge.key.fill", busy: account.signingIn) { signIn() }
+                .disabled(account.signingIn)
+        } else if setup.working {
+            HeroButton(title: setup.phase == .downloading ? "Downloading…" : "Preparing…", busy: true) {}
+                .disabled(true)
+        } else {
+            HeroButton(title: setup.downloadDone ? "Continue preparing" : (setup.resumable ? "Continue setup" : "Set up"),
+                       symbol: setup.downloadDone ? "gearshape.2.fill" : "arrow.down.circle.fill") { setup.start() }
         }
     }
 
-    private var statusColumn: some View {
+    // MARK: Side column
+
+    @ViewBuilder private var sideColumn: some View {
         VStack(spacing: 12) {
-            // Player Profile Card
-            HStack(spacing: 12) {
-                if let name = account.name {
-                    PlayerAvatarView(identifier: account.uuid ?? name, size: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(name).font(.headline)
-                        Label("Ready for Java servers", systemImage: "checkmark.seal.fill")
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                    }
-                    Spacer(minLength: 0)
-                } else {
-                    Image(systemName: "person.crop.circle.badge.exclamationmark")
-                        .font(.system(size: 30))
-                        .foregroundStyle(.orange)
-                        .frame(width: 44, height: 44)
-                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Not signed in").font(.headline)
-                        Text("Sign in with Microsoft for setup & servers")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    Button {
-                        account.signingIn = true
-                        Account.shared.signIn { error in
-                            account.signingIn = false
-                            signInProblem = error
-                        }
-                    } label: {
-                        if account.signingIn { ProgressView().controlSize(.small) } else { Text("Sign in") }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(account.signingIn)
-                }
+            if hasGameFiles {
+                playerCard
+                gameFilesCard
+            } else {
+                SetupPanel()
             }
-            .padding(14)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.06), lineWidth: 1))
-
-            // Game Files Status Card
-            Button {
-                if !hasGameFiles { settingUp = true }
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: hasGameFiles ? "checkmark.circle.fill" : "folder.fill.badge.plus")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(hasGameFiles ? .green : .orange)
-                        .frame(width: 44, height: 44)
-                        .background((hasGameFiles ? Color.green : Color.orange).opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(hasGameFiles ? "Game files ready" : "Import game files")
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                        Text(hasGameFiles
-                             ? "Minecraft 26.3 prepared on this device"
-                             : "Import your prepared 26.3 folder from Horizon")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.leading)
-                    }
-                    Spacer(minLength: 0)
-                    if !hasGameFiles {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .padding(14)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.06), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .disabled(hasGameFiles)
-
-            // Update Banner Card
             if let update = updates.available {
-                Link(destination: update.url) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.down.app.fill")
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(.orange)
-                            .frame(width: 44, height: 44)
-                            .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Update available (\(update.tag))")
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                            Text("Tap to download the latest CryoxideMC.ipa")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.orange)
-                    }
-                    .padding(14)
-                    .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.orange.opacity(0.3), lineWidth: 1))
-                }
+                updateCard(update)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+        }
+        .animation(Brand.spring(reduceMotion), value: updates.available)
+        .opacity(appeared ? 1 : 0)
+        .offset(x: appeared || reduceMotion ? 0 : 16)
+    }
+
+    private var playerCard: some View {
+        HStack(spacing: 12) {
+            if let name = account.name {
+                PlayerAvatarView(identifier: account.uuid ?? name, size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.headline)
+                    Label("Ready for Java servers", systemImage: "checkmark.seal.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+                Spacer(minLength: 0)
+            } else {
+                IconTile(symbol: "person.crop.circle.badge.exclamationmark", size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Not signed in").font(.headline)
+                    Text("Sign in with Microsoft for servers and friends")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    signIn()
+                } label: {
+                    if account.signingIn { ProgressView().controlSize(.small) } else { Text("Sign in") }
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .disabled(account.signingIn)
+            }
+        }
+        .launcherCard()
+    }
+
+    private var gameFilesCard: some View {
+        HStack(spacing: 12) {
+            IconTile(symbol: "checkmark.circle.fill", color: .green, size: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Game files ready").font(.headline)
+                Text("Minecraft 26.3 prepared on this device")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .launcherCard()
+        .accessibilityElement(children: .combine)
+    }
+
+    private func updateCard(_ update: ReleaseUpdate) -> some View {
+        Link(destination: update.url) {
+            HStack(spacing: 12) {
+                IconTile(symbol: "arrow.down.app.fill", size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Update available (\(update.tag))")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("Tap to download the latest CryoxideMC.ipa")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Brand.orange)
+            }
+            .launcherCard(tint: Brand.orange)
         }
     }
 }
 
+// MARK: Account
+
+/// Account: the player (or Microsoft sign-in) on the left, what sign-in is for on the right.
 struct AccountTab: View {
     @ObservedObject private var account = AccountModel.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var problem: String?
     @State private var copiedUUID = false
 
     var body: some View {
-        List {
-            Section {
-                if let name = account.name {
-                    HStack(spacing: 16) {
-                        PlayerAvatarView(identifier: account.uuid ?? name, size: 60)
-                            .shadow(color: .orange.opacity(0.25), radius: 10, y: 4)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(name).font(.title3.bold())
-                            Label("Microsoft account · Java Edition", systemImage: "checkmark.seal.fill")
-                                .font(.caption)
-                                .foregroundStyle(.green)
-                            if let uuid = account.uuid {
-                                Button {
-                                    UIPasteboard.general.string = uuid
-                                    copiedUUID = true
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedUUID = false }
-                                } label: {
-                                    Text(copiedUUID ? "UUID copied!" : "UUID: \(uuid.prefix(8))…")
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
+        GeometryReader { geo in
+            let wide = geo.size.width >= 560
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 14) {
+                    PageHeader(title: "Account", subtitle: "Your Microsoft account for Minecraft: Java Edition")
+                    if wide {
+                        HStack(alignment: .top, spacing: 14) {
+                            profileCard.frame(maxWidth: .infinity)
+                            infoCard.frame(width: min(300, geo.size.width * 0.44))
                         }
-                        Spacer()
-                        Button("Sign out", role: .destructive) {
-                            withAnimation { Account.shared.signOut() }
-                        }
-                        .buttonStyle(.bordered)
+                    } else {
+                        profileCard
+                        infoCard
                     }
-                    .padding(.vertical, 6)
-                } else {
-                    Button {
-                        account.signingIn = true
-                        Account.shared.signIn { error in
-                            account.signingIn = false
-                            problem = error
-                        }
-                    } label: {
-                        HStack {
-                            Label("Sign in with Microsoft", systemImage: "person.badge.key.fill")
-                            if account.signingIn {
-                                Spacer()
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .disabled(account.signingIn)
                 }
-            } header: {
-                Text("Microsoft account")
-            } footer: {
-                Text("Use the Microsoft account that owns Minecraft: Java Edition. You sign in on Microsoft's own page. Singleplayer works without signing in.")
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .animation(Brand.spring(reduceMotion), value: account.name)
             }
         }
         .alert("Sign-in problem", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
@@ -431,6 +404,117 @@ struct AccountTab: View {
         } message: {
             Text(problem ?? "")
         }
+    }
+
+    @ViewBuilder private var profileCard: some View {
+        if let name = account.name {
+            VStack(spacing: 14) {
+                HStack(spacing: 16) {
+                    PlayerAvatarView(identifier: account.uuid ?? name, size: 72)
+                        .shadow(color: Brand.orange.opacity(0.3), radius: 12, y: 4)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(name).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                        Label("Microsoft account · Java Edition", systemImage: "checkmark.seal.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.green)
+                        if let uuid = account.uuid {
+                            Button {
+                                UIPasteboard.general.string = uuid
+                                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                withAnimation(.easeOut(duration: 0.2)) { copiedUUID = true }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                    withAnimation(.easeOut(duration: 0.2)) { copiedUUID = false }
+                                }
+                            } label: {
+                                Label(copiedUUID ? "UUID copied!" : "UUID: \(uuid.prefix(8))…",
+                                      systemImage: copiedUUID ? "checkmark" : "doc.on.doc")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(copiedUUID ? Color.green : Color.secondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Copies your UUID")
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                HStack {
+                    Spacer()
+                    Button("Sign out", role: .destructive) {
+                        withAnimation { Account.shared.signOut() }
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                }
+            }
+            .launcherCard(radius: 22, padding: 18)
+            .transition(.opacity.combined(with: .scale(scale: 0.97)))
+        } else {
+            VStack(spacing: 12) {
+                IconTile(symbol: "person.badge.key.fill", size: 56)
+                VStack(spacing: 4) {
+                    Text("Sign in with Microsoft").font(.title3.bold())
+                    Text("Use the account that owns Minecraft: Java Edition.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                Button {
+                    account.signingIn = true
+                    Account.shared.signIn { error in
+                        account.signingIn = false
+                        problem = error
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        if account.signingIn {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "person.badge.key.fill")
+                        }
+                        Text("Sign in with Microsoft").fontWeight(.semibold)
+                    }
+                    .padding(.horizontal, 10)
+                }
+                .prominentButton()
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .disabled(account.signingIn)
+            }
+            .frame(maxWidth: .infinity)
+            .launcherCard(radius: 22, padding: 20)
+            .transition(.opacity.combined(with: .scale(scale: 0.97)))
+        }
+    }
+
+    private var infoCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("What sign-in is for")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+            infoRow("arrow.down.circle.fill", "Setup", "Shows Mojang you own the game before it downloads")
+            infoRow("server.rack", "Multiplayer", "Join Java servers as yourself")
+            infoRow("person.2.fill", "Friends", "See who's online and where they play")
+            Divider()
+            Text("You sign in on Microsoft's own page. Singleplayer works without signing in.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .launcherCard(radius: 22, padding: 16)
+    }
+
+    private func infoRow(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            IconTile(symbol: symbol, size: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -441,41 +525,45 @@ struct SettingsSheet: View {
     @ObservedObject private var ads = Ads.status
     @ObservedObject private var updates = UpdateChecker.shared
 
-    private var version: String {
+    private var shortVersion: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        return "CryoxideMC \(short) (build \(build)) · Minecraft: Java Edition 26.3"
+        return "\(short) (build \(build))"
+    }
+
+    private var version: String {
+        "CryoxideMC \(shortVersion) · Minecraft: Java Edition 26.3"
     }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 14) {
-                        Image("Gear")
-                            .resizable()
-                            .interpolation(.none)
-                            .frame(width: 44, height: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("CryoxideMC").font(.headline)
+                    HStack(spacing: 16) {
+                        BrandMark(size: 56)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("CryoxideMC").font(.title3.bold())
                             Text("By Frost Studios · Rust + Metal")
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                            Text("Version \(shortVersion)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.tertiary)
                         }
                         Spacer()
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 6)
                 }
                 Section("App") {
-                    NavigationLink { StorageManagerView() } label: { Label("Storage & Logs", systemImage: "internaldrive.fill") }
+                    NavigationLink { StorageManagerView() } label: { settingsLabel("Storage & Logs", "internaldrive.fill", .gray) }
                     ShareLink(item: SetupLogExport(), preview: SharePreview("CryoxideMC Setup Log")) {
-                        Label("Share setup log", systemImage: "square.and.arrow.up")
+                        settingsLabel("Share setup log", "square.and.arrow.up", .blue)
                     }
                     Button {
                         updates.check(manual: true)
                     } label: {
                         HStack {
-                            Label("Check for updates", systemImage: "arrow.triangle.2.circlepath")
+                            settingsLabel("Check for updates", "arrow.triangle.2.circlepath", .green)
                             if updates.checking {
                                 Spacer()
                                 ProgressView()
@@ -485,17 +573,16 @@ struct SettingsSheet: View {
                     .disabled(updates.checking)
                     if let update = updates.available {
                         Link(destination: update.url) {
-                            Label("Download \(update.tag)", systemImage: "arrow.down.circle.fill")
-                                .foregroundStyle(.orange)
+                            settingsLabel("Download \(update.tag)", "arrow.down.circle.fill", Brand.orange)
                         }
                     } else if let status = updates.statusText {
                         Text(status).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Section {
-                    NavigationLink { LicencesView() } label: { Label("Licences", systemImage: "doc.text.fill") }
-                    Link(destination: URL(string: "https://froststudios.org/privacy.html")!) { Label("Privacy policy", systemImage: "hand.raised.fill") }
-                    Link(destination: URL(string: "mailto:support@froststudios.org")!) { Label("Get help", systemImage: "envelope.fill") }
+                Section("About") {
+                    NavigationLink { LicencesView() } label: { settingsLabel("Licences", "doc.text.fill", .indigo) }
+                    Link(destination: URL(string: "https://froststudios.org/privacy.html")!) { settingsLabel("Privacy policy", "hand.raised.fill", .blue) }
+                    Link(destination: URL(string: "mailto:support@froststudios.org")!) { settingsLabel("Get help", "envelope.fill", .teal) }
                 }
                 Section {
                     Label(ads.message, systemImage: ads.loaded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -517,6 +604,19 @@ struct SettingsSheet: View {
                     .padding(.vertical, 12)
                     .background(.bar)
             }
+        }
+    }
+
+    /// A settings row: white symbol on a coloured rounded square, like the Settings app.
+    private func settingsLabel(_ title: String, _ symbol: String, _ color: Color) -> some View {
+        Label {
+            Text(title).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 29, height: 29)
+                .background(color.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
     }
 }
@@ -550,6 +650,7 @@ struct AdBar: View {
             .frame(maxWidth: .infinity)
             .frame(height: 56)
             .background(.bar)
+            .overlay(alignment: .top) { Divider() }
     }
 }
 
