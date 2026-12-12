@@ -18,3 +18,5 @@ app/Resources/Licenses/Java-*.txt
 /prepare-root
 /prepared
 __pycache__/
+/rust.log
+/xcode.log
