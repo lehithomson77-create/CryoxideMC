@@ -17,18 +17,23 @@ REPO=lehithomson77-create/cryoxidemc
 say() { printf '\n\033[1;33m==> %s\033[0m\n' "$*"; }
 
 say "Tools"
-xcode-select -p >/dev/null 2>&1 || { echo "Install Xcode from the App Store and open it once first."; exit 1; }
-if ! command -v brew >/dev/null; then
-  echo "Homebrew is needed (it installs XcodeGen and GitHub's tool). Install it from https://brew.sh,"
-  echo "then run this script again."
-  exit 1
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+# Xcode can live outside /Applications (e.g. Downloads) when the account isn't an admin.
+if [ -z "${DEVELOPER_DIR:-}" ] && ! xcodebuild -version >/dev/null 2>&1; then
+  for x in /Applications/Xcode*.app "$HOME/Applications/Xcode"*.app "$HOME/Downloads/Xcode"*.app; do
+    [ -d "$x/Contents/Developer" ] && { export DEVELOPER_DIR="$x/Contents/Developer"; break; }
+  done
 fi
-command -v xcodegen >/dev/null || brew install xcodegen
-command -v gh >/dev/null || brew install gh
+xcodebuild -version >/dev/null 2>&1 || { echo "Install Xcode from the App Store and open it once first."; exit 1; }
+# Homebrew only when XcodeGen or GitHub's tool is missing (both can also live in ~/.local/bin).
+for t in xcodegen gh; do
+  command -v "$t" >/dev/null && continue
+  command -v brew >/dev/null || { echo "$t is missing: install Homebrew from https://brew.sh (or put $t in ~/.local/bin), then run this again."; exit 1; }
+  brew install "$t"
+done
 if ! command -v rustup >/dev/null && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 fi
-export PATH="$HOME/.cargo/bin:$PATH"
 rustup default stable >/dev/null
 rustup target add aarch64-apple-ios
 gh auth status >/dev/null 2>&1 || gh auth login --web --git-protocol https
@@ -69,7 +74,15 @@ cp hz/target/aarch64-apple-ios/fast/libcryoxide_horizon.a app/rust-out/
 cp -R openjdk-out/lib app/jdk/lib
 cp -R openjdk-out/java-home app/lib
 java=""
-for a in app/jdk/lib/*.a; do n=$(basename "$a" .a); java="$java -l${n#lib}"; done
+# libjvm as a normal archive; the JDK's native libraries are only found by name at run time
+# (JIMAGE_Open, JNI_OnLoad_*), so force-load them (as build-ipa.yml does).
+for a in app/jdk/lib/*.a; do
+  n=$(basename "$a" .a)
+  case "$n" in
+    libjvm|libffi) java="$java -l${n#lib}" ;;
+    *) java="$java -Wl,-force_load,\$(PROJECT_DIR)/jdk/lib/$n.a" ;;
+  esac
+done
 libs=$(grep -o 'native-static-libs: .*' rust.log | tail -1 | sed 's/native-static-libs: //')
 echo "OTHER_LDFLAGS = -ObjC -lcryoxide_horizon $libs $java -lc++ -lz -framework CoreFoundation -framework SystemConfiguration -framework Security" > app/Libs.xcconfig
 [ -n "${TEAM:-}" ] && echo "DEVELOPMENT_TEAM = $TEAM" >> app/Libs.xcconfig

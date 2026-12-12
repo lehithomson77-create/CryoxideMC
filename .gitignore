@@ -20,3 +20,12 @@ app/Resources/Licenses/Java-*.txt
 __pycache__/
 /rust.log
 /xcode.log
+
+# Local builds on a Mac (scripts/build-local.sh) and phone logs
+/build-dd*/
+/build-local.log
+/xcodebuild.log
+/device-console.log
+/crashlogs/
+/rust.log
+app/Resources/Licenses/third-party.txt
