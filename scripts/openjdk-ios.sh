@@ -101,6 +101,16 @@ echo "::group::make static-libs-image"
 make LOG=warn CONF=ios-aarch64-zero-release static-libs-image
 echo "::endgroup::"
 
+echo "::group::make <module>-java (the classes of every module shipped)"
+# static-libs-image only compiles the Java of modules that have native code (Main.gmk:
+# "$m-static-libs: $m-java" for STATIC_LIBS_MODULES), so pure-Java modules such as jdk.zipfs,
+# java.sql or jdk.unsupported never reach jdk/modules/. Ask for each module's classes by name.
+# Not "java" or "exploded-image": those build every module (java.desktop and the rest) and their
+# native libraries too, which we don't ship and which aren't meant to build for iOS.
+# <module>-java pulls in the module's gensrc and the -java of every module it requires.
+make LOG=warn CONF=ios-aarch64-zero-release $(for m in $MODULES; do printf '%s-java ' "$m"; done)
+echo "::endgroup::"
+
 build=$work/mobile/build/ios-aarch64-zero-release
 jdk=$build/jdk
 
@@ -145,31 +155,45 @@ jmod=$host_jdk/bin/jmod
 echo "::endgroup::"
 echo "::group::Java home (jlink)"
 # java.base carries the files Java reads from its home: time zones, security, configuration.
+# The iPhone build (static-libs-image) never makes them (java.security, cacerts, tzdb.dat and
+# the policy files come from the gendata step), so take them from the macOS JDK just built from
+# the same sources: they're the same on every Unix. Only jvm.cfg is the iPhone build's (zero).
 libs=$work/base-libs
 mkdir -p "$libs"
-# -L: the exploded image's files are symlinks into the build tree; copy what they point to.
 rsync -aL --exclude '*.a' --exclude '*.dylib' --exclude '*.dSYM' --exclude 'server/' \
   --exclude 'zero/' --exclude 'client/' --exclude 'src.zip' --exclude 'ct.sym' \
-  --exclude 'modules' "$jdk/lib/" "$libs/" || [ $? = 23 ]
+  --exclude 'modules' --exclude 'jvm.cfg' --exclude 'classlist' --exclude '*.jsa' \
+  --exclude 'jspawnhelper' --exclude 'jexec' "$host_jdk/lib/" "$libs/" || [ $? = 23 ]
+cp -L "$jdk/lib/jvm.cfg" "$libs/jvm.cfg"
 conf=$work/base-conf
-rsync -aL "$jdk/conf/" "$conf/" || [ $? = 23 ]
+rsync -aL "$host_jdk/conf/" "$conf/" || [ $? = 23 ]
+for f in "$conf/security/java.security" "$libs/security/cacerts" "$libs/tzdb.dat"; do
+  [ -f "$f" ] || { echo "Java home would lack ${f#$work/}" >&2; exit 1; }
+done
 find "$libs" "$conf" -type l -delete
 ls -la "$libs" "$conf"
 mkdir -p "$work/jmods"
-picked=()
 for module in $MODULES; do
-  [ -d "$jdk/modules/$module" ] || { echo "skipping $module (not built)"; continue; }
+  # Fail rather than leave a module out: a missing one only shows up on the phone, as an error
+  # deep in Minecraft's code (no jdk.zipfs: "No jar file system provider found").
+  [ -f "$jdk/modules/$module/module-info.class" ] || {
+    echo "the iPhone build made no classes for $module ($jdk/modules/$module)" >&2; exit 1; }
   extra=()
   if [ "$module" = java.base ]; then
     extra=(--libs "$libs" --config "$conf")
   fi
   "$jmod" create --class-path "$jdk/modules/$module" --target-platform ios-aarch64 \
     ${extra[@]+"${extra[@]}"} "$work/jmods/$module.jmod"
-  picked+=("$module")
 done
-list=$(IFS=,; echo "${picked[*]}")
+list=$(echo $MODULES | tr ' ' ',')
 "$jlink" --module-path "$work/jmods" --add-modules "$list" --output "$out/java-home" \
   --no-header-files --no-man-pages --strip-debug
+# The release file's MODULES line is what jlink actually linked; check every module made it.
+shipped=" $(sed -n 's/^MODULES="\(.*\)"$/\1/p' "$out/java-home/release") "
+for module in $MODULES; do
+  case "$shipped" in *" $module "*) ;; *)
+    echo "the Java home lacks $module (release lists:$shipped)" >&2; exit 1 ;; esac
+done
 du -sh "$out/java-home"
 find "$out/java-home" -maxdepth 2
 echo "::endgroup::"

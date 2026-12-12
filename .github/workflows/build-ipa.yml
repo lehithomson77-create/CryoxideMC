@@ -228,9 +228,15 @@ jobs:
           # Link libjvm as a normal archive so the linker pulls only needed objects.
           # Force-loading every HotSpot object also pulls unused JIT/platform objects
           # whose symbols are not provided by the iOS Zero build.
+          # But the JDK's own native libraries (libjimage, libjava, libzip...) are only ever
+          # found by name at run time (JIMAGE_Open, JNI_OnLoad_*, Java_*), so nothing pulls
+          # them in: force-load those, or JNI_CreateJavaVM calls a null JIMAGE_Open.
           for a in app/jdk/lib/*.a; do
             n=$(basename "$a" .a)
-            java="$java -l${n#lib}"
+            case "$n" in
+              libjvm|libffi) java="$java -l${n#lib}" ;;
+              *) java="$java -Wl,-force_load,\$(PROJECT_DIR)/jdk/lib/$n.a" ;;
+            esac
           done
           libs=$(grep -o 'native-static-libs: .*' rust.log | tail -1 | sed 's/native-static-libs: //')
           echo "System libraries: $libs"
