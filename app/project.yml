@@ -49,6 +49,14 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        # The iOS 27 SDK won't launch an app without the scene lifecycle (it traps in
+        # UIKit's ...NoSceneLifecycleAdoption check). SceneSupport.swift/.m.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CryoxideSceneDelegate
         UIRequiresFullScreen: true
         UIStatusBarHidden: true
         UISupportedInterfaceOrientations:
@@ -81,4 +89,7 @@ targets:
         DEAD_CODE_STRIPPING: NO
         # Java finds its native methods by name in the app: keep global symbols.
         STRIP_STYLE: non-global
+        # Java finds those natives in the main executable only (dlopen(NULL, RTLD_FIRST)), so
+        # Debug builds mustn't move the app's code into CryoxideMC.debug.dylib.
+        ENABLE_DEBUG_DYLIB: NO
     scheme: {}
